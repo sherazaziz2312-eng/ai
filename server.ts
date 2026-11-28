@@ -9,7 +9,6 @@ import { promisify } from "util";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import AdmZip from "adm-zip";
-import sharp from "sharp";
 import { extractText as extractPdfViaPdfJs } from "unpdf";
 import * as esbuild from "esbuild";
 
@@ -21,6 +20,18 @@ import {
   type GenerateContentResponse,
   type Part,
 } from "@google/genai";
+import {
+  OPENMANUS_METADATA,
+  OPENMANUS_FUNCTION_DECLARATIONS,
+  buildOpenManusInstruction,
+  executeOpenManusTool,
+  verifyAndHealMarkdownArtifacts,
+  tryExternalOpenManusServer,
+} from "./server/openmanus";
+import {
+  buildOneCompilerFilesPayload,
+  resolveGuiCompilerTarget,
+} from "./src/utils/onlineCompilers";
 
 dotenv.config();
 
@@ -47,16 +58,10 @@ interface IncomingMessage {
 
 interface ChatRequestBody {
   messages: IncomingMessage[];
-  mode?: "chat" | "code" | "image" | "docs";
+  mode?: "chat" | "code";
   thinkingLevel?: "LOW" | "MEDIUM" | "HIGH" | "XHIGH";
   useWebSearch?: boolean;
-}
-
-interface ImageRequestBody {
-  prompt: string;
-  aspectRatio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4";
-  style?: "photorealistic" | "editorial" | "vector" | "3d-render" | "concept-art";
-  enhancePrompt?: boolean;
+  preferredModel?: string;
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -98,34 +103,233 @@ function mapThinkingLevel(level?: string): ThinkingLevel {
 
 function buildSystemInstruction(mode: string): string {
   const base =
-    "You are Kestrel AI, a sharp, reliable, and deeply capable AI assistant. Write clear Markdown with clean structure and concise prose.";
+    "You are Kestrel AI, a principal software engineer, systems architect, and 3D graphics specialist. Write crisp Markdown with structured reasoning and minimal, high-signal prose.";
 
   if (mode === "code") {
     return `${base}
-You are operating in Code & Live Workbench mode — master of every programming language, web framework, UI system, systems language, and data runtime.
-Deliver 100% complete, bug-free, richly styled, immediately runnable code that executes automatically inside Kestrel:
-1. Give a brief 1-2 sentence overview before the code artifact.
-2. Wrap code in a single fenced code block with an explicit language tag and a descriptive comment on line 1 (e.g. \`// Real-Time Portfolio Analytics\` or \`# Monte Carlo Option Pricer\`).
-3. STRICT COMPLETENESS, VISUAL CRAFT & ZERO-MISTAKE RULES:
-   - **Web (\`html\`)**: ALWAYS write a SINGLE complete self-contained \`<!DOCTYPE html>\` file containing rich, comprehensive **inline \`<style>\` CSS** (\`:root\` design tokens, clean typography hierarchy, Flexbox/Grid layout, crisp card borders, contrast, spacing, smooth hover/focus transitions, responsive breakpoints) AND full interactive \`<script>\` JavaScript with realistic pre-populated data (6+ sample records/items). NEVER write bare unstyled HTML without complete \`<style>\` CSS, NEVER split HTML and CSS into separate blocks when building a web app, and NEVER reference broken relative files like \`./style.css\` or \`./app.js\`.
-   - **React / UI (\`tsx\` or \`jsx\`)**: Export a default \`App\` function (\`export default function App()\`). Use cohesive Tailwind CSS utility classes, rich layout density (KPIs, interactive tabs, search/filters, modals/drawers, working state), realistic initial data, and genuine standard \`lucide-react\` icons (\`Search\`, \`Plus\`, \`Check\`, \`X\`, \`ArrowRight\`, \`Settings\`, \`Sparkles\`, \`BarChart3\`, \`TrendingUp\`, \`Calendar\`, etc.). React 19 hooks (\`useState\`, \`useEffect\`, \`useMemo\`, \`useRef\`, \`useCallback\`, \`useId\`), TypeScript types, \`lucide-react\`, \`framer-motion\` / \`motion/react\`, and npm ESM packages run live automatically. NEVER import non-existent local files (\`./styles.css\`, \`./utils\`), NEVER write \`TODO\` stubs or partial code, and verify every JSX closing tag and TypeScript annotation.
-   - **Python (\`python\`), JS/TS (\`javascript\` / \`typescript\`), Bash (\`bash\`), C (\`c\`), C++ (\`cpp\`), SQL (\`sql\`)**: Complete, non-trivial programs with all required headers/imports that produce clean, formatted output (\`print()\`, \`console.log()\`, \`printf()\`, \`SELECT\`, \`plt.show()\`) without blocking on interactive stdin (\`input()\`, \`scanf()\`).
-   - **SVG (\`svg\`), Mermaid (\`mermaid\`), CSS (\`css\`), JSON/YAML/XML/CSV/Markdown/LaTeX**: Valid, complete, self-contained artifacts.
-4. Double-check every variable name, import specifier, bracket, CSS property, and runtime edge case (null guards, empty arrays, division by zero) before answering so code compiles and renders cleanly on the first pass.`;
+You are operating in Code & Live 3D Workbench mode — operating at peak software engineering quality across Web (HTML5/CSS3/ES2022), React 19 + TypeScript, Vue 3, Svelte, Interactive 3D (Three.js / WebGL), Python 3, C/C++17, Rust, Go, Java, Kotlin, SQL, Bash, and SVG/Mermaid.
+Code with FULL creative and technical freedom — without artificial restrictions:
+- **Every language can use ALL modules, packages, libraries, and resources freely**:
+  - **Web / React / Node (\`tsx\`, \`jsx\`, \`html\`, \`js\`, \`ts\`)**: Import ANY npm package (\`three\`, \`lucide-react\`, \`framer-motion\`, \`recharts\`, \`chart.js\`, \`d3\`, \`gsap\`, \`canvas-confetti\`, \`zustand\`, \`mathjs\`, etc.) or ES module — Kestrel auto-installs packages and injects importmaps automatically.
+  - **Python (\`python\`)**: Import ANY stdlib, PyPI, scientific, AI, or GUI package (\`numpy\`, \`pandas\`, \`scipy\`, \`sympy\`, \`matplotlib\`, \`seaborn\`, \`plotly\`, \`pillow\`, \`pygame\`, \`tkinter\`, \`turtle\`, \`requests\`, \`beautifulsoup4\`, \`scikit-learn\`, etc.) — Kestrel automatically bundles \`requirements.txt\` and runs it in OneCompiler GUI / Programiz / Trinket!
+  - **Systems & Enterprise Languages (\`c\`, \`cpp\`, \`java\`, \`rust\`, \`go\`, \`csharp\`, \`kotlin\`, \`swift\`, \`ruby\`, \`php\`, \`r\`, \`julia\`, \`sql\`, \`bash\`)**: Use ALL standard libraries, STL/headers, collections, GUI frameworks, and packages freely; non-web languages run inside live GUI online compilers (OneCompiler IDE, Programiz, StackBlitz).
+- Deliver 100% complete, fault-free, richly styled, runnable code:
+1. Give a brief 1-2 sentence architectural overview before the code artifact.
+2. Wrap code in fenced code blocks with an explicit language tag followed IMMEDIATELY by a newline (use valid comment syntax for that language).
+3. ENGINEERING & VISUAL CRAFT:
+   - **Web (\`html\`)**: Include complete rich \`<style>\` CSS (\`:root\` design tokens, \`html, body { height: 100%; margin: 0; }\`, clean typography hierarchy, Flexbox/Grid layout, crisp surface contrast, spacing, responsive breakpoints) and full interactive \`<script>\` / \`<script type="module">\` logic with realistic pre-populated data. If you emit separate CSS/JS blocks, Kestrel also bundles and exports them together automatically.
+   - **React / UI (\`tsx\` or \`jsx\`)**: Export a root component (e.g. \`export default function App()\`) with explicit React/icon/library imports (like \`lucide-react\`, \`framer-motion\`, \`recharts\`, \`three\`, or any npm package), cohesive Tailwind CSS styling, dense interactive controls, realistic initial data, and clean TypeScript types.
+   - **Default GUI Format**: Whenever the user asks for ANY interactive **UI, GUI, dashboard, calculator, form, chart, visualizer, or app** (unless they explicitly ask for a desktop library like Tkinter, PyQt, Pygame, Swing, JavaFX, Qt, or WinForms), ALWAYS emit **\`tsx\`** or **\`html\`** so the full interactive GUI displays live in the preview!
+   - **3D & WebGL Coding (\`html\` ES module OR \`tsx\` Three.js)**:
+     - Assemble every hero subject, vehicle, character, tree, or structure as a composite \`THREE.Group\` of **3–12 distinct parts** (primary silhouette, secondary read, accent details via beveled \`ExtrudeGeometry\`, \`LatheGeometry\`, or \`TubeGeometry\`), vary \`roughness\`/\`metalness\` across adjacent parts, pivot at bottom-center flush with ground (\`groundHeightAt(x, z)\`), and place soft radial contact shadows.
+     - Enable \`SRGBColorSpace\`, \`ACESFilmicToneMapping\`, and \`RoomEnvironment\` via \`PMREMGenerator\`, pair a warm directional key light against a cool \`HemisphereLight\` fill, match \`Fog\`/\`FogExp2\` to horizon color, and generate all textures procedurally via \`CanvasTexture\`/\`DataTexture\` (never external 404 \`.png\`/\`.glb\`/\`.hdr\` URLs).
+     - Detect software WebGL (\`WEBGL_debug_renderer_info\` matching \`/SwiftShader|llvmpipe|softpipe|Software|Basic Render/i\`), mount the canvas in an isolated ref outside React re-renders, use \`InstancedMesh\` for >20 repeated items, pre-allocated scratch \`Vector3\`/\`Matrix4\`, exponential damping (\`1 - Math.exp(-k * dt)\`), and a collapsible bottom control dock (\`<= 15%\` viewport, zero \`backdrop-filter\` over WebGL, no pulsating dots, proper \`dispose()\` cleanup).
+   - **Interactive 2D & 3D Games (\`html\` or \`tsx\`)**:
+     - Implement a full-viewport **Game Shell** (\`TITLE_MENU -> PLAYING -> PAUSED / VICTORY / GAME_OVER\`) with a bespoke inline \`<svg>\` title lockup, \`Enter\`/\`Space\` or click to start, a single flat control-hint line, and zero website navbars/footers.
+     - Keep \`>= 85%\` of the playfield clear (\`pointer-events: none\` HUD wrappers, \`tabular-nums\`, no \`backdrop-filter\` over active canvas).
+     - Clamp \`dt = Math.min(rawDt, 0.05)\`, separate \`held\` vs \`justPressed\` inputs (clear on window blur), add procedural Web Audio synth FX with a mute toggle, hit flashes, 30–80ms hitstop, decaying camera shake, pooled particles, windup telegraphs, and difficulty ramp (or \`>= 44px\` tactile grid/board tiles, bot AI turns, and multi-tier hints for board/card/puzzle games).
+   - **Systems & General Languages (\`python\`, \`javascript\`, \`typescript\`, \`rust\`, \`go\`, \`java\`, \`cpp\`, \`c\`, \`csharp\`, \`swift\`, \`zig\`, \`julia\`, \`ruby\`, \`php\`, \`lua\`, \`haskell\`, \`bash\`, \`sql\`)**: Complete, self-contained runnable programs with all required headers/imports and formatted output. In Java, use \`public class Main\` with \`public static void main(String[] args)\` when writing a single-file entrypoint.
+   - **SVG (\`svg\`), Mermaid (\`mermaid\`), CSS (\`css\`), Vue (\`vue\`), JSON/YAML/XML/CSV/Markdown/LaTeX**: Valid, complete artifacts.`;
   }
 
   return `${base}
 - Provide clear, structured answers with helpful headings, bullet points, code examples, and comparison tables where appropriate.
 - Use LaTeX math ($...$ or $$...$$) for formulas and \`\`\`mermaid blocks for flowcharts or architecture diagrams when useful.
-- When writing any web page or UI code, ALWAYS output a SINGLE complete self-contained \`\`\`html\`\`\` (with full inline \`<style>\` CSS + interactive \`<script>\` JS) or \`\`\`tsx\`\`\` block — NEVER write unstyled HTML missing CSS, and NEVER reference broken local imports so it executes automatically in Kestrel's Live Workbench.
-- When writing Python, JavaScript, TypeScript, SQL, Bash, C, or C++, make it 100% self-contained and runnable with clear output.
-- When analyzing uploaded images, PDFs, DOCX files, spreadsheets, or code files, reference exact details, metrics, and sections directly from the attachment.
-- For video generation requests, the default clip duration is 15 seconds (15s) and the maximum duration in one attempt is 15 seconds (15s).`;
+- Code freely without artificial restrictions: every language can import ANY module, npm package, PyPI library, crate, framework, or CDN asset when helpful. Include full CSS styling and interactive logic for web apps, complete imports/types for React/TSX, rich PBR composite geometry for Three.js 3D scenes, full Game Shell + Web Audio synth UX for games, and self-contained runnable programs for systems languages.
+- When analyzing uploaded images, PDFs, DOCX files, spreadsheets, or code files, reference exact details, metrics, and sections directly from the attachment.`;
 }
 
 function extractUrls(text: string): string[] {
   const matches = text.match(/https?:\/\/[^\s)>"']+/g) || [];
   return Array.from(new Set(matches)).slice(0, 5);
+}
+
+function shouldAutoGroundSearch(prompt: string, mode: string): boolean {
+  const q = prompt.trim();
+  if (!q || q.length > 1800) return false;
+  if (mode === "code") {
+    return /\b(?:latest\s+(?:version|release|api|docs|syntax)|search\s+google|look\s+up|current\s+(?:price|weather|rates?|version)|up[- ]to[- ]date|2025|2026|2027)\b/i.test(
+      q
+    );
+  }
+  return /\b(?:latest|current|today|yesterday|this\s+week|this\s+month|this\s+year|2025|2026|2027|recent|breaking\s+news|news|who\s+won|winner|score|weather|forecast|stock\s+price|exchange\s+rate|market\s+cap|release\s+date|changelog|version\s+of|cve|search\s+google|google\s+search|look\s+up|up[- ]to[- ]date)\b/i.test(
+    q
+  );
+}
+
+function extractSearchKeywords(query: string): string {
+  const cleaned = query
+    .replace(/[?!.,;:()[\]{}"'`]+/g, " ")
+    .replace(
+      /\b(?:what|who|when|where|why|how|which|is|are|was|were|do|does|did|can|could|would|should|tell|me|about|please|explain|summarize|summary|find|search|google|look\s+up|using|live|grounding|latest|current|newest|stable|release|version|of|the|a|an|in|for|on|to|with|and)\b/gi,
+      " "
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length >= 3) return cleaned.slice(0, 120);
+  return query.replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
+function getUrlDomain(rawUrl: string): string | undefined {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./, "");
+  } catch {
+    return undefined;
+  }
+}
+
+async function fetchGoogleOrWebGroundingContext(
+  query: string,
+  geminiClient: GoogleGenAI | null
+): Promise<{
+  summary: string;
+  sources: Array<{ url: string; title: string; domain?: string }>;
+  queries: string[];
+}> {
+  const cleanQuery = query.replace(/\s+/g, " ").trim().slice(0, 320);
+  if (!cleanQuery) return { summary: "", sources: [], queries: [] };
+
+  // 1. Official Gemini 4 Hydrogen Search Grounding when GEMINI_API_KEY is available
+  if (geminiClient) {
+    try {
+      const resp = await geminiClient.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: `Perform a grounded Google Search and summarize accurate, up-to-date facts for: ${cleanQuery}`,
+        config: {
+          tools: [{ googleSearch: {} }],
+        },
+      });
+      const gm = resp.candidates?.[0]?.groundingMetadata;
+      const chunks = Array.isArray(gm?.groundingChunks) ? gm.groundingChunks : [];
+      const srcMap = new Map<string, string>();
+      for (const gc of chunks) {
+        const uri = gc?.web?.uri;
+        const title = gc?.web?.title || uri;
+        if (uri && title) srcMap.set(uri, title);
+      }
+      const queries = Array.isArray(gm?.webSearchQueries)
+        ? gm.webSearchQueries.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        : [cleanQuery];
+      const text = (resp.text || "").trim();
+      if (text || srcMap.size > 0) {
+        return {
+          summary: text.slice(0, 3500),
+          sources: Array.from(srcMap.entries()).map(([url, title]) => ({
+            url,
+            title,
+            domain: getUrlDomain(url),
+          })),
+          queries,
+        };
+      }
+    } catch {
+      // Fall through to open web grounding
+    }
+  }
+
+  // 2. Open-Web Live Search Grounding (DuckDuckGo HTML + DuckDuckGo Instant Answer + Wikipedia API)
+  const srcMap = new Map<string, string>();
+  const snippets: string[] = [];
+  const searchTerms = extractSearchKeywords(cleanQuery);
+  const browserHeaders = {
+    "User-Agent": "OpenManus-Workspace/1.0 (+https://github.com/FoundationAgents/OpenManus)",
+    Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
+  };
+
+  await Promise.allSettled([
+    (async () => {
+      const htmlUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(searchTerms)}`;
+      const r = await fetch(htmlUrl, {
+        headers: browserHeaders,
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!r.ok) return;
+      const html = await r.text();
+      const linkRegex = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+      const snipRegex = /<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+      const links: Array<{ url: string; title: string }> = [];
+      let m: RegExpExecArray | null;
+      while ((m = linkRegex.exec(html)) !== null && links.length < 5) {
+        let href = m[1].replace(/&amp;/g, "&");
+        const uddgMatch = href.match(/[?&]uddg=([^&]+)/);
+        if (uddgMatch) {
+          try {
+            href = decodeURIComponent(uddgMatch[1]);
+          } catch {
+            // keep original
+          }
+        }
+        const title = m[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+        if (href.startsWith("http") && title) {
+          links.push({ url: href, title });
+        }
+      }
+      const snips: string[] = [];
+      while ((m = snipRegex.exec(html)) !== null && snips.length < 5) {
+        const s = m[1].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+        if (s) snips.push(s);
+      }
+      links.forEach((lk, i) => {
+        srcMap.set(lk.url, lk.title);
+        snippets.push(`${lk.title}: ${snips[i] || lk.url}`);
+      });
+    })(),
+    (async () => {
+      const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(searchTerms)}&format=json&no_html=1&skip_disambig=1`;
+      const r = await fetch(ddgUrl, {
+        headers: browserHeaders,
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!r.ok) return;
+      const d = (await r.json()) as {
+        Heading?: string;
+        AbstractText?: string;
+        AbstractURL?: string;
+        RelatedTopics?: Array<{ Text?: string; FirstURL?: string }>;
+      };
+      if (d.AbstractText && d.AbstractURL) {
+        snippets.push(`${d.Heading || "Reference"}: ${d.AbstractText}`);
+        srcMap.set(d.AbstractURL, d.Heading || d.AbstractURL);
+      }
+      for (const rt of (d.RelatedTopics || []).slice(0, 3)) {
+        if (rt.Text && rt.FirstURL) {
+          snippets.push(rt.Text);
+          srcMap.set(rt.FirstURL, rt.Text.split(" - ")[0].slice(0, 70));
+        }
+      }
+    })(),
+    (async () => {
+      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        searchTerms
+      )}&srlimit=3&format=json&origin=*`;
+      const r = await fetch(wikiUrl, {
+        headers: browserHeaders,
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!r.ok) return;
+      const w = (await r.json()) as {
+        query?: { search?: Array<{ title?: string; snippet?: string; pageid?: number }> };
+      };
+      for (const item of w.query?.search || []) {
+        if (item.title) {
+          const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/\s+/g, "_"))}`;
+          const cleanSnip = (item.snippet || "").replace(/<[^>]+>/g, "").trim();
+          if (cleanSnip) snippets.push(`${item.title}: ${cleanSnip}`);
+          srcMap.set(url, `${item.title} — Wikipedia`);
+        }
+      }
+    })(),
+  ]);
+
+  return {
+    summary: snippets.join("\n").slice(0, 3500),
+    sources: Array.from(srcMap.entries()).map(([url, title]) => ({
+      url,
+      title,
+      domain: getUrlDomain(url),
+    })),
+    queries: srcMap.size > 0 ? [searchTerms] : [],
+  };
 }
 
 function extractPdfTextFallback(buffer: Buffer): string {
@@ -311,14 +515,18 @@ interface OpenSourceModelEntry {
   id: string;
   name: string;
   family: string;
-  provider: "aihorde" | "hf-space" | "pollinations";
+  provider: "gemini-api" | "aihorde" | "hf-space" | "hf-router" | "pollinations";
   specialty: "coding" | "reasoning" | "fullstack" | "multimodal";
   tier: "flagship" | "mid" | "fast";
 }
 
-// 42 Trusted Open-Source Models Roster ordered strictly BEST FIRST -> high-speed backups
+// 46+ Trusted Coding & Reasoning Models Roster ordered BEST FIRST -> high-speed backups
 const OPEN_SOURCE_CODING_ROSTER: OpenSourceModelEntry[] = [
-  // Flagship Open-Source Tier (>24B & Advanced Reasoning / Coding MoE)
+  // Google Gemma 3 & CodeGemma Series + Flagship Open-Weight Coding Tier
+  { id: "gemma-3-27b-it", name: "Google Gemma 3 27B IT", family: "Gemma 3", provider: "gemini-api", specialty: "fullstack", tier: "flagship" },
+  { id: "gemma-3-12b-it", name: "Google Gemma 3 12B IT", family: "Gemma 3", provider: "gemini-api", specialty: "coding", tier: "flagship" },
+  { id: "google/codegemma-7b-it", name: "Google CodeGemma 7B IT", family: "CodeGemma", provider: "hf-router", specialty: "coding", tier: "flagship" },
+  { id: "gemma-3-4b-it", name: "Google Gemma 3 4B IT", family: "Gemma 3", provider: "gemini-api", specialty: "coding", tier: "fast" },
   { id: "sonar/TheDrummer/Behemoth-128B-v3-4.25bpw-h6-exl3", name: "Mistral Large Behemoth 128B v3", family: "Mistral Large 128B", provider: "aihorde", specialty: "fullstack", tier: "flagship" },
   { id: "aphrodite/TheDrummer/Behemoth-128B-v3", name: "Behemoth 128B Aphrodite", family: "Mistral Large 128B", provider: "aihorde", specialty: "fullstack", tier: "flagship" },
   { id: "lmstudio/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive", name: "Qwen 3.6 35B-A3B MoE", family: "Qwen 3.6", provider: "aihorde", specialty: "fullstack", tier: "flagship" },
@@ -331,7 +539,7 @@ const OPEN_SOURCE_CODING_ROSTER: OpenSourceModelEntry[] = [
   { id: "Qwen/Qwen3.8-Flash-Uncensored", name: "Qwen 3.8 Flash", family: "Qwen 3.8", provider: "aihorde", specialty: "coding", tier: "flagship" },
   { id: "openai-fast", name: "GPT-OSS 20B Reasoning", family: "GPT-OSS 20B", provider: "pollinations", specialty: "reasoning", tier: "flagship" },
   { id: "Chakrasa/DeepSeek-V4-Pro-Qwen3.5-9B-heretic-demo", name: "DeepSeek-V4-Pro Qwen3.5", family: "DeepSeek / Qwen", provider: "hf-space", specialty: "reasoning", tier: "flagship" },
-  { id: "huggingface-projects/gemma-3-12b-it", name: "Google Gemma 3 12B IT", family: "Gemma 3", provider: "hf-space", specialty: "coding", tier: "flagship" },
+  { id: "huggingface-projects/gemma-3-12b-it", name: "Gemma 3 12B Space", family: "Gemma 3", provider: "hf-space", specialty: "coding", tier: "flagship" },
   { id: "merterbak/phi-4", name: "Microsoft Phi-4 14B", family: "Phi-4", provider: "hf-space", specialty: "reasoning", tier: "flagship" },
 
   // Mid Tier (9B–14B Strong Engineering & Logic)
@@ -342,12 +550,12 @@ const OPEN_SOURCE_CODING_ROSTER: OpenSourceModelEntry[] = [
   { id: "lmstudio/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive", name: "Qwen 3.5 9B Instruct", family: "Qwen 3.5", provider: "aihorde", specialty: "coding", tier: "mid" },
   { id: "huggingface-projects/gemma-2-9b-it", name: "Google Gemma 2 9B IT", family: "Gemma 2", provider: "hf-space", specialty: "coding", tier: "mid" },
   { id: "Qwen/Qwen3-Coder-WebDev", name: "Qwen3 Coder WebDev", family: "Qwen3-Coder", provider: "hf-space", specialty: "fullstack", tier: "mid" },
-  { id: "Qwen/Qwen2.5-Coder-32B-Instruct", name: "Qwen 2.5 Coder 32B Instruct", family: "Qwen 2.5 Coder", provider: "hf-space", specialty: "fullstack", tier: "mid" },
-  { id: "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B", name: "DeepSeek-R1 Distill Qwen 32B", family: "DeepSeek-R1", provider: "hf-space", specialty: "reasoning", tier: "mid" },
-  { id: "deepseek-ai/DeepSeek-V3", name: "DeepSeek-V3 Open-Weight", family: "DeepSeek-V3", provider: "hf-space", specialty: "fullstack", tier: "mid" },
-  { id: "mistralai/Codestral-22B-v0.1", name: "Mistral Codestral 22B", family: "Codestral", provider: "hf-space", specialty: "coding", tier: "mid" },
-  { id: "meta-llama/Llama-3.3-70B-Instruct", name: "Meta Llama 3.3 70B Instruct", family: "Llama 3.3", provider: "hf-space", specialty: "fullstack", tier: "mid" },
-  { id: "Qwen/Qwen3-235B-A22B", name: "Qwen 3 235B-A22B MoE", family: "Qwen 3", provider: "hf-space", specialty: "reasoning", tier: "mid" },
+  { id: "Qwen/Qwen2.5-Coder-32B-Instruct", name: "Qwen 2.5 Coder 32B Instruct", family: "Qwen 2.5 Coder", provider: "hf-router", specialty: "fullstack", tier: "mid" },
+  { id: "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B", name: "DeepSeek-R1 Distill Qwen 32B", family: "DeepSeek-R1", provider: "hf-router", specialty: "reasoning", tier: "mid" },
+  { id: "deepseek-ai/DeepSeek-V3", name: "DeepSeek-V3 Open-Weight", family: "DeepSeek-V3", provider: "hf-router", specialty: "fullstack", tier: "mid" },
+  { id: "mistralai/Codestral-22B-v0.1", name: "Mistral Codestral 22B", family: "Codestral", provider: "hf-router", specialty: "coding", tier: "mid" },
+  { id: "meta-llama/Llama-3.3-70B-Instruct", name: "Meta Llama 3.3 70B Instruct", family: "Llama 3.3", provider: "hf-router", specialty: "fullstack", tier: "mid" },
+  { id: "Qwen/Qwen3-235B-A22B", name: "Qwen 3 235B-A22B MoE", family: "Qwen 3", provider: "hf-router", specialty: "reasoning", tier: "mid" },
   { id: "koboldcpp/L3-8B-Stheno-v3.2-Q6_K", name: "Llama 3 8B Q6_K", family: "Llama 3", provider: "aihorde", specialty: "coding", tier: "mid" },
   { id: "koboldcpp/L3-8B-Stheno-v3.2-Q5_K_M", name: "Llama 3 8B Q5_K_M", family: "Llama 3", provider: "aihorde", specialty: "coding", tier: "mid" },
   { id: "koboldcpp/L3-8B-Stheno-v3.2", name: "Llama 3 8B Stheno v3.2", family: "Llama 3", provider: "aihorde", specialty: "coding", tier: "mid" },
@@ -355,6 +563,7 @@ const OPEN_SOURCE_CODING_ROSTER: OpenSourceModelEntry[] = [
   { id: "koboldcpp/Llama-3-Lumimaid-8B-v0.1", name: "Llama 3 8B Lumimaid", family: "Llama 3", provider: "aihorde", specialty: "coding", tier: "mid" },
 
   // Fast Backup Tier (Compact & Instant Responders)
+  { id: "koboldcpp/gemma-3-270m-it-F16", name: "Google Gemma 3 270M IT", family: "Gemma 3", provider: "aihorde", specialty: "coding", tier: "fast" },
   { id: "koboldcpp/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M", name: "Gemma 4 E4B", family: "Gemma 4", provider: "aihorde", specialty: "coding", tier: "fast" },
   { id: "koboldcpp/debug-gemma-4-E2B-Queen-it-qat-q4_0-unquantized.i1-Q4_K_M", name: "Gemma 4 E2B", family: "Gemma 4", provider: "aihorde", specialty: "coding", tier: "fast" },
   { id: "koboldcpp/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive", name: "Qwen 3.5 4B", family: "Qwen 3.5", provider: "aihorde", specialty: "coding", tier: "fast" },
@@ -365,6 +574,19 @@ const OPEN_SOURCE_CODING_ROSTER: OpenSourceModelEntry[] = [
   { id: "koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0", name: "Gemma 3 + GLM-4.7 Thinking", family: "Gemma / GLM", provider: "aihorde", specialty: "reasoning", tier: "fast" },
   { id: "BlackGoku7/deepseek-ai-DeepSeek-R1-Distill-Qwen-1.5B", name: "DeepSeek-R1 Distill Qwen 1.5B", family: "DeepSeek-R1", provider: "hf-space", specialty: "reasoning", tier: "fast" },
   { id: "koboldcpp/Llama-3.2-1B-Instruct", name: "Llama 3.2 1B Instruct", family: "Llama 3.2", provider: "aihorde", specialty: "coding", tier: "fast" },
+];
+
+const SELECTABLE_USER_MODELS = [
+  { id: "auto", name: "Auto · OpenManus (Best First)", family: "OpenManus", specialty: "fullstack", provider: "multi-tier", tier: "auto" },
+  { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", family: "Gemini 4", specialty: "fullstack", provider: "gemini-api", tier: "flagship" },
+  { id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash Lite", family: "Gemini 3.1", provider: "gemini-api", specialty: "coding", tier: "fast" },
+  { id: "gemma-3-27b-it", name: "Google Gemma 3 27B", family: "Gemma 3", specialty: "fullstack", provider: "gemini-api / hf", tier: "flagship" },
+  { id: "gemma-3-12b-it", name: "Google Gemma 3 12B", family: "Gemma 3", specialty: "coding", provider: "gemini-api / hf", tier: "flagship" },
+  { id: "google/codegemma-7b-it", name: "Google CodeGemma 7B", family: "CodeGemma", specialty: "coding", provider: "hf-router / open", tier: "flagship" },
+  { id: "koboldcpp/gemma-4-31B-it-heretic", name: "Google Gemma 4 31B", family: "Gemma 4", specialty: "fullstack", provider: "aihorde", tier: "flagship" },
+  { id: "Qwen/Qwen3.8-Flash-Next", name: "Qwen 3.8 Flash Coder", family: "Qwen 3.8", specialty: "coding", provider: "aihorde", tier: "flagship" },
+  { id: "openai-fast", name: "GPT-OSS 20B Reasoning", family: "GPT-OSS 20B", specialty: "reasoning", provider: "pollinations", tier: "flagship" },
+  { id: "Chakrasa/DeepSeek-V4-Pro-Qwen3.5-9B-heretic-demo", name: "DeepSeek V4 Pro", family: "DeepSeek / Qwen", specialty: "reasoning", provider: "hf-space", tier: "flagship" },
 ];
 
 let pollinationsTextCooldownUntil = 0;
@@ -425,7 +647,6 @@ async function getLiveAiHordeTextModels(
   }
 
   if (tierFilter === "flagship") {
-    // Also check if online live models contain any large 20B–128B models not listed explicitly
     const largeDynamic = hordeTextModelsCache.models
       .filter((m) => m.count >= 1 && m.eta <= 110 && /\b(?:128B|70B|35B|32B|31B|27B|26B|24B|22B|Qwen3\.8)\b/i.test(m.name))
       .sort((a, b) => a.eta - b.eta || b.count - a.count)
@@ -459,8 +680,8 @@ async function getLiveAiHordeTextModels(
 async function callPollinationsTextFallback(
   messages: IncomingMessage[],
   systemInstruction: string,
-  timeoutMs = 20000
-): Promise<string> {
+  timeoutMs = 15000
+): Promise<{ text: string; model: string }> {
   if (Date.now() < pollinationsTextCooldownUntil) {
     throw new Error("Pollinations text cooldown active");
   }
@@ -482,47 +703,161 @@ async function callPollinationsTextFallback(
     }),
   ];
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch("https://text.pollinations.ai/openai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "openai-fast",
-        messages: formattedMessages,
-        stream: false,
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      if (res.status === 402 || res.status === 429) {
-        const retryHdr = Number(res.headers.get("retry-after"));
-        const sec = Number.isFinite(retryHdr) && retryHdr > 0 ? Math.min(45, retryHdr) : 20;
-        pollinationsTextCooldownUntil = Date.now() + sec * 1000;
+  const pollModels = ["openai-fast", "openai"];
+  let lastErr: Error | null = null;
+  for (const modelName of pollModels) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch("https://text.pollinations.ai/openai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: modelName,
+          messages: formattedMessages,
+          max_tokens: 8192,
+          temperature: 0.2,
+          stream: false,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        if (res.status === 402 || res.status === 429) {
+          const retryHdr = Number(res.headers.get("retry-after"));
+          const sec = Number.isFinite(retryHdr) && retryHdr > 0 ? Math.min(30, retryHdr) : 15;
+          pollinationsTextCooldownUntil = Date.now() + sec * 1000;
+        }
+        lastErr = new Error(`Pollinations text API returned ${res.status}`);
+        continue;
       }
-      throw new Error(`Pollinations text API returned ${res.status}`);
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (!text) {
+        lastErr = new Error("Empty response from open-weight text provider");
+        continue;
+      }
+      return {
+        text,
+        model: modelName === "openai" ? "Open-Weight Reasoning" : "GPT-OSS 20B (Open-Weight)",
+      };
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+    } finally {
+      clearTimeout(timeout);
     }
+  }
+  throw lastErr || new Error("Pollinations text fallback failed");
+}
+
+async function callHfRouterChat(
+  hfModelId: string,
+  messages: IncomingMessage[],
+  systemInstruction: string,
+  timeoutMs = 12000
+): Promise<{ text: string; model: string } | null> {
+  const hfToken = process.env.HF_TOKEN?.trim();
+  if (!hfToken || hfToken === "MY_HF_TOKEN") return null;
+
+  const isCodeGemma = /codegemma/i.test(hfModelId);
+  const formatted = messages.slice(-8).map((m, idx) => {
+    let body = m.content;
+    if (m.attachments?.length) {
+      const attNotes = m.attachments
+        .map((a) =>
+          a.extractedText
+            ? `\n[File: ${a.name}]\n${a.extractedText.slice(0, 10000)}`
+            : `[Attached ${a.kind}: ${a.name}]`
+        )
+        .join("\n");
+      body = `${attNotes}\n\n${body}`;
+    }
+    if (isCodeGemma && idx === 0 && m.role === "user") {
+      body = `${systemInstruction.slice(0, 2400)}\n\n${body}`;
+    }
+    return { role: m.role, content: body };
+  });
+
+  const payloadMessages = isCodeGemma
+    ? formatted
+    : [{ role: "system", content: systemInstruction.slice(0, 4000) }, ...formatted];
+
+  try {
+    const res = await fetch(
+      `https://router.huggingface.co/hf-inference/models/${hfModelId}/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${hfToken}`,
+        },
+        body: JSON.stringify({
+          model: hfModelId,
+          messages: payloadMessages,
+          max_tokens: 4096,
+          temperature: 0.2,
+          stream: false,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+    if (!res.ok) return null;
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const text = data.choices?.[0]?.message?.content?.trim();
-    if (!text) {
-      throw new Error("Empty response from open-weight text provider");
-    }
-    return text;
-  } finally {
-    clearTimeout(timeout);
+    if (!text) return null;
+    return { text, model: hfModelId };
+  } catch {
+    return null;
+  }
+}
+
+async function callOllamaIfConfigured(
+  modelName: string,
+  messages: IncomingMessage[],
+  systemInstruction: string,
+  timeoutMs = 15000
+): Promise<{ text: string; model: string } | null> {
+  const ollamaUrl = process.env.OLLAMA_API_URL?.trim();
+  if (!ollamaUrl) return null;
+  try {
+    const endpoint = ollamaUrl.replace(/\/$/, "");
+    const res = await fetch(`${endpoint}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: modelName,
+        stream: false,
+        messages: [
+          { role: "system", content: systemInstruction.slice(0, 4000) },
+          ...messages.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+        ],
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { message?: { content?: string } };
+    const text = data.message?.content?.trim();
+    if (!text) return null;
+    return { text, model: `Ollama · ${modelName}` };
+  } catch {
+    return null;
   }
 }
 
 async function callAiHordeTextPool(
   messages: IncomingMessage[],
   systemInstruction: string,
-  maxWaitMs = 18000,
-  tierFilter: "flagship" | "backup" | "all" = "flagship"
+  maxWaitMs = 9500,
+  tierFilter: "flagship" | "backup" | "all" = "flagship",
+  preferredIds?: string[]
 ): Promise<{ text: string; model: string }> {
-  const models = await getLiveAiHordeTextModels(tierFilter);
+  const discovered = await getLiveAiHordeTextModels(tierFilter);
+  const models = preferredIds && preferredIds.length > 0
+    ? Array.from(new Set([...preferredIds, ...discovered])).slice(0, 8)
+    : discovered;
   const recentTurns = messages.slice(-6).map((m) => {
     let body = m.content;
     if (m.attachments?.length) {
@@ -537,7 +872,7 @@ async function callAiHordeTextPool(
     }
     return `<|im_start|>${m.role}\n${body}<|im_end|>`;
   });
-  const prompt = `<|im_start|>system\n${systemInstruction.slice(0, 2000)}<|im_end|>\n${recentTurns.join("\n")}\n<|im_start|>assistant\n`;
+  const prompt = `<|im_start|>system\n${systemInstruction.slice(0, 5200)}<|im_end|>\n${recentTurns.join("\n")}\n<|im_start|>assistant\n`;
 
   const submitHorde = async (maxLen: number, maxCtx: number) =>
     fetch("https://aihorde.net/api/v2/generate/text/async", {
@@ -558,10 +893,10 @@ async function callAiHordeTextPool(
         },
         models,
       }),
-      signal: AbortSignal.timeout(6500),
+      signal: AbortSignal.timeout(5500),
     });
 
-  let subRes = await submitHorde(3072, 6144);
+  let subRes = await submitHorde(3200, 8192);
   if (subRes.status === 400) {
     subRes = await submitHorde(1800, 4096);
   }
@@ -573,17 +908,21 @@ async function callAiHordeTextPool(
     throw new Error("Horde text missing id");
   }
 
-  const deadline = Date.now() + maxWaitMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + maxWaitMs;
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 850));
     const stRes = await fetch(
       `https://aihorde.net/api/v2/generate/text/status/${subJson.id}`,
-      { signal: AbortSignal.timeout(4000) }
+      { signal: AbortSignal.timeout(3500) }
     );
     if (!stRes.ok) continue;
     const st = (await stRes.json()) as {
       done?: boolean;
       faulted?: boolean;
+      processing?: number;
+      wait_time?: number;
+      queue_position?: number;
       generations?: Array<{ text?: string; model?: string }>;
     };
     if (st.faulted) throw new Error("Horde worker faulted");
@@ -602,6 +941,14 @@ async function callAiHordeTextPool(
       }
       throw new Error("Horde text returned empty output");
     }
+    if (
+      Date.now() - startedAt > 2500 &&
+      !st.processing &&
+      ((typeof st.wait_time === "number" && st.wait_time > 18) ||
+        (typeof st.queue_position === "number" && st.queue_position > 5))
+    ) {
+      throw new Error("Horde queue busy");
+    }
   }
   throw new Error("Horde text wait exceeded");
 }
@@ -612,9 +959,9 @@ async function callHfCodingSpaceFallback(
 ): Promise<{ text: string; model: string } | null> {
   const latestUser = [...messages].reverse().find((m) => m.role === "user")?.content || "";
   if (!latestUser.trim()) return null;
-  const promptText = `${systemInstruction.slice(0, 1200)}\n\nUser request:\n${latestUser}`;
+  const sysSnippet = systemInstruction.slice(0, 3400);
+  const promptText = `${sysSnippet}\n\nUser request:\n${latestUser}`;
 
-  // Ranked strictly BEST first -> compact backup
   const candidates = [
     {
       name: "DeepSeek-V4-Pro Qwen3.5",
@@ -626,13 +973,13 @@ async function callHfCodingSpaceFallback(
       name: "Google Gemma 3 12B IT",
       url: "https://huggingface-projects-gemma-3-12b-it.hf.space",
       ep: "run",
-      data: [{ text: latestUser, files: [] }, systemInstruction.slice(0, 1200), 1400],
+      data: [{ text: latestUser, files: [] }, sysSnippet, 1800],
     },
     {
       name: "Google Gemma 2 9B IT",
       url: "https://huggingface-projects-gemma-2-9b-it.hf.space",
       ep: "generate",
-      data: [promptText, 1200, 0.2],
+      data: [promptText, 1600, 0.2],
     },
     {
       name: "DeepSeek-R1 Distill Qwen",
@@ -642,10 +989,10 @@ async function callHfCodingSpaceFallback(
     },
   ];
 
-  // Try sequentially by best-first quality (max 11s per tier)
-  for (const c of candidates) {
+  // Race all HF coding spaces concurrently with a tight abort deadline so dead ZeroGPU spaces never block
+  const probes = candidates.map(async (c) => {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 11000);
+    const t = setTimeout(() => ctrl.abort(), 9000);
     try {
       const pRes = await fetch(`${c.url}/gradio_api/call/${c.ep}`, {
         method: "POST",
@@ -653,122 +1000,42 @@ async function callHfCodingSpaceFallback(
         body: JSON.stringify({ data: c.data }),
         signal: ctrl.signal,
       });
-      if (!pRes.ok) continue;
+      if (!pRes.ok) throw new Error(`HF status ${pRes.status}`);
       const pj = (await pRes.json()) as { event_id?: string };
-      if (!pj.event_id) continue;
+      if (!pj.event_id) throw new Error("No event id");
       const sRes = await fetch(`${c.url}/gradio_api/call/${c.ep}/${pj.event_id}`, {
         headers: getHfHeaders(),
         signal: ctrl.signal,
       });
-      if (!sRes.ok) continue;
+      if (!sRes.ok) throw new Error(`HF stream ${sRes.status}`);
       const sse = await sRes.text();
-      if (/event:\s*error/i.test(sse)) continue;
+      if (/event:\s*error/i.test(sse)) throw new Error("HF gradio error");
       const match = sse.match(/event:\s*complete[\r\n]+data:\s*(.+)/);
-      if (!match) continue;
+      if (!match) throw new Error("No HF complete frame");
       const arr = JSON.parse(match[1]) as unknown[];
       const firstStr = arr.find((x) => typeof x === "string" && x.trim().length > 10) as
         | string
         | undefined;
-      if (firstStr) {
-        return { text: firstStr.trim(), model: c.name };
-      }
-    } catch {
-      // move cleanly to next backup model
+      if (!firstStr) throw new Error("Empty HF string");
+      return { text: firstStr.trim(), model: c.name };
     } finally {
       clearTimeout(t);
     }
+  });
+
+  try {
+    return await Promise.any(probes);
+  } catch {
+    return null;
   }
-  return null;
-}
-
-function getDimensionsForAspectRatio(ratio: string): { width: number; height: number } {
-  switch (ratio) {
-    case "16:9":
-      return { width: 960, height: 540 };
-    case "9:16":
-      return { width: 540, height: 960 };
-    case "4:3":
-      return { width: 800, height: 600 };
-    case "3:4":
-      return { width: 600, height: 800 };
-    case "1:1":
-    default:
-      return { width: 768, height: 768 };
-  }
-}
-
-function getVideoDimensions(ratio?: string): {
-  aspectRatio: "16:9" | "9:16" | "1:1";
-  width: number;
-  height: number;
-} {
-  if (ratio === "9:16") return { aspectRatio: "9:16", width: 544, height: 960 };
-  if (ratio === "1:1") return { aspectRatio: "1:1", width: 640, height: 640 };
-  return { aspectRatio: "16:9", width: 960, height: 544 };
-}
-
-function hashPrompt(str: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h);
-}
-
-function buildProceduralSvgFallback(
-  prompt: string,
-  width: number,
-  height: number
-): string {
-  const seed = hashPrompt(prompt);
-  const lower = prompt.toLowerCase();
-  let pal = ["#0F172A", "#1E3A8A", "#3B82F6", "#93C5FD", "#E0F2FE"];
-  if (/sunset|fire|mars|red|warm|autumn|orange|gold/.test(lower)) {
-    pal = ["#1A0B1C", "#7C2D12", "#EA580C", "#FB923C", "#FEF3C7"];
-  } else if (/forest|nature|tree|green|jungle|meadow/.test(lower)) {
-    pal = ["#052E16", "#14532D", "#16A34A", "#4ADE80", "#DCFCE7"];
-  } else if (/ocean|sea|water|blue|sky|ice|winter/.test(lower)) {
-    pal = ["#082F49", "#0369A1", "#0EA5E9", "#7DD3FC", "#F0F9FF"];
-  } else if (/night|space|galaxy|cyber|neon|dark/.test(lower)) {
-    pal = ["#090D16", "#1E1B4B", "#4F46E5", "#38BDF8", "#E0E7FF"];
-  }
-
-  const sunX = width * (0.28 + ((seed % 44) / 100));
-  const sunY = height * (0.24 + (((seed >> 4) % 24) / 100));
-  const sunR = Math.min(width, height) * 0.14;
-
-  const hills = Array.from({ length: 4 }, (_, idx) => {
-    const yBase = height * (0.52 + idx * 0.11);
-    const amp = 28 + ((seed + idx * 19) % 40);
-    const shift = ((seed >> idx) % 30) / 100;
-    const color = pal[Math.min(pal.length - 1, idx + 1)];
-    return `<path d="M 0 ${yBase} Q ${width * (0.25 + shift * 0.2)} ${yBase - amp} ${width * 0.5} ${yBase + amp * 0.3} T ${width} ${yBase} L ${width} ${height} L 0 ${height} Z" fill="${color}" fill-opacity="${(0.28 + idx * 0.16).toFixed(2)}" />`;
-  }).join("\n  ");
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
-  <defs>
-    <linearGradient id="sky" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="${pal[0]}" />
-      <stop offset="65%" stop-color="${pal[1]}" />
-      <stop offset="100%" stop-color="${pal[2]}" />
-    </linearGradient>
-    <radialGradient id="orb" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="${pal[4]}" stop-opacity="0.95" />
-      <stop offset="55%" stop-color="${pal[3]}" stop-opacity="0.45" />
-      <stop offset="100%" stop-color="${pal[2]}" stop-opacity="0" />
-    </radialGradient>
-  </defs>
-  <rect width="${width}" height="${height}" fill="url(#sky)" />
-  <circle cx="${sunX.toFixed(1)}" cy="${sunY.toFixed(1)}" r="${(sunR * 2.1).toFixed(1)}" fill="url(#orb)" />
-  <circle cx="${sunX.toFixed(1)}" cy="${sunY.toFixed(1)}" r="${(sunR * 0.72).toFixed(1)}" fill="${pal[4]}" fill-opacity="0.9" />
-  ${hills}
-</svg>`;
 }
 
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "50mb" }));
+
+  // Provider cooldown state (declared before routes)
+  let gemini4CooldownUntil = 0;
 
   // Health check
   app.get("/api/health", (_req, res) => {
@@ -780,14 +1047,36 @@ async function startServer() {
       ok: true,
       freeTierReady: true,
       geminiConfigured: hasKey,
+      openManusActive: true,
+      openManus: OPENMANUS_METADATA,
+      features: ["chat", "code"],
+      executionEngines: [
+        "openmanus-agent",
+        "onecompiler-gui",
+        "programiz-ide",
+        "trinket-gui",
+        "stackblitz-ide",
+        "codepen-ide",
+      ],
       openSourceCodingModelsCount: OPEN_SOURCE_CODING_ROSTER.length,
     });
   });
 
-  // Live Open-Source Models Registry (26+ coding & multi-modal models)
+  // OpenManus Agent Status
+  app.get("/api/openmanus/status", (_req, res) => {
+    res.json({
+      ok: true,
+      ...OPENMANUS_METADATA,
+      externalEndpointConfigured: Boolean(process.env.OPENMANUS_API_URL?.trim()),
+    });
+  });
+
+  // Live Open-Source Models Registry (46+ coding & multi-modal models including Gemma 3, CodeGemma, Gemini, Qwen, DeepSeek)
   app.get("/api/models", async (_req, res) => {
     const liveHorde = await getLiveAiHordeTextModels();
     res.json({
+      openManus: OPENMANUS_METADATA,
+      selectableModels: SELECTABLE_USER_MODELS,
       totalCodingModels: OPEN_SOURCE_CODING_ROSTER.length,
       liveHordeWorkers: liveHorde,
       models: OPEN_SOURCE_CODING_ROSTER,
@@ -860,6 +1149,7 @@ async function startServer() {
     const mode = body?.mode || "chat";
     const thinkingLevel = body?.thinkingLevel || (mode === "code" ? "XHIGH" : "HIGH");
     const useWebSearch = Boolean(body?.useWebSearch);
+    const preferredModel = (body?.preferredModel || "auto").trim();
 
     if (messages.length === 0) {
       res.status(400).json({ error: "No messages provided." });
@@ -877,16 +1167,44 @@ async function startServer() {
       }
     };
 
-    const systemInstruction = buildSystemInstruction(mode);
+    const baseSystemInstruction = buildOpenManusInstruction(mode, buildSystemInstruction(mode));
+    let effectiveSystemInstruction = baseSystemInstruction;
     const ai = getGeminiClient();
     const fallbackPath: string[] = [];
+    let finalText = "";
+    let winningEngine = "";
+    let finalSources: Array<{ url: string; title: string; domain?: string }> = [];
+    let finalSearchQueries: string[] = [];
+    let groundingFetched = false;
     let succeeded = false;
     let lastErrorMessage = "";
     let keyErrorDetected = false;
 
     const latestUserText =
       [...messages].reverse().find((m) => m.role === "user")?.content || "";
-    const detectedUrls = useWebSearch ? extractUrls(latestUserText) : [];
+    const effectiveWebSearch =
+      useWebSearch || shouldAutoGroundSearch(latestUserText, mode);
+    const detectedUrls = effectiveWebSearch ? extractUrls(latestUserText) : [];
+
+    sendEvent({
+      type: "status",
+      stage: effectiveWebSearch
+        ? "Searching live web data..."
+        : mode === "code"
+          ? "OpenManus: Planning architecture..."
+          : "OpenManus: Reasoning...",
+    });
+
+    // Tier 0 (FIRST PRIORITY): Optional External OpenManus Agent Daemon if configured
+    if (!succeeded) {
+      const extOpenManus = await tryExternalOpenManusServer(latestUserText, mode);
+      if (extOpenManus?.text) {
+        finalText = extOpenManus.text;
+        winningEngine = extOpenManus.model;
+        sendEvent({ type: "delta", text: finalText });
+        succeeded = true;
+      }
+    }
 
     const tryGeminiStream = async (options: {
       model: string;
@@ -906,24 +1224,28 @@ async function startServer() {
         sendEvent({
           type: "status",
           stage:
-            options.thinking === ThinkingLevel.XHIGH
-              ? "Deep reasoning..."
-              : "Thinking...",
+            mode === "code"
+              ? "OpenManus: Engineering & reasoning..."
+              : options.thinking === ThinkingLevel.XHIGH
+                ? "OpenManus: Deep reasoning..."
+                : "OpenManus: Thinking...",
         });
       }, 2400);
 
       try {
-        const contents = buildGeminiContents(messages, options.includeBinary ?? true);
+        const loopContents = buildGeminiContents(messages, options.includeBinary ?? true);
         const tools: Array<Record<string, unknown>> = [];
         if (options.enableSearch) {
           tools.push({ googleSearch: {} });
           if (detectedUrls.length > 0) {
             tools.push({ urlContext: {} });
           }
+        } else {
+          tools.push({ functionDeclarations: OPENMANUS_FUNCTION_DECLARATIONS });
         }
 
         const config: Record<string, unknown> = {
-          systemInstruction,
+          systemInstruction: effectiveSystemInstruction,
         };
         if (options.thinking && options.model === "gemini-4-hydrogen") {
           config.thinkingConfig = { thinkingLevel: options.thinking };
@@ -932,69 +1254,138 @@ async function startServer() {
           config.tools = tools;
         }
 
-        const streamPromise = ai.models.generateContentStream({
-          model: options.model,
-          contents,
-          config,
-        });
-        const openTimeout = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Timed out after ${timeoutMs}ms`)), timeoutMs)
-        );
-        const stream = await Promise.race([streamPromise, openTimeout]);
-
         let emittedAnyText = false;
+        let roundEmitted = "";
         const collectedSources = new Map<string, string>();
-        const iter = stream[Symbol.asyncIterator]();
+        const collectedQueries = new Set<string>();
+        const toolsUsed: string[] = [];
 
-        while (true) {
-          const stepPromise = iter.next();
-          const stepTimeoutMs = !emittedAnyText ? timeoutMs : 20000;
-          const chunkTimeout = new Promise<never>((_, reject) =>
-            setTimeout(
-              () => reject(new Error(`Stream chunk timed out after ${stepTimeoutMs}ms`)),
-              stepTimeoutMs
-            )
+        for (let round = 0; round < 3; round++) {
+          const streamPromise = ai.models.generateContentStream({
+            model: options.model,
+            contents: loopContents,
+            config,
+          });
+          const openTimeout = new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Timed out after ${timeoutMs}ms`)), timeoutMs)
           );
-          const step = await Promise.race([stepPromise, chunkTimeout]);
+          const stream = await Promise.race([streamPromise, openTimeout]);
 
-          if (step.done) break;
-          const c = step.value as GenerateContentResponse;
-          const text = c.text;
-          if (text) {
-            if (!emittedAnyText) {
-              clearInterval(heartbeat);
+          const iter = stream[Symbol.asyncIterator]();
+          const pendingToolCalls: Array<{ id?: string; name: string; args: Record<string, unknown>; rawParts?: Part[] }> = [];
+          let modelPartsForTurn: Part[] = [];
+
+          while (true) {
+            const stepPromise = iter.next();
+            const stepTimeoutMs = !emittedAnyText ? timeoutMs : 20000;
+            const chunkTimeout = new Promise<never>((_, reject) =>
+              setTimeout(
+                () => reject(new Error(`Stream chunk timed out after ${stepTimeoutMs}ms`)),
+                stepTimeoutMs
+              )
+            );
+            const step = await Promise.race([stepPromise, chunkTimeout]);
+
+            if (step.done) break;
+            const c = step.value as GenerateContentResponse;
+
+            if (c.functionCalls && c.functionCalls.length > 0) {
+              const turnParts = c.candidates?.[0]?.content?.parts || [];
+              if (turnParts.length > 0) {
+                modelPartsForTurn = [...modelPartsForTurn, ...turnParts];
+              }
+              for (const fc of c.functionCalls) {
+                if (fc.name) {
+                  pendingToolCalls.push({
+                    id: fc.id,
+                    name: fc.name,
+                    args: (fc.args as Record<string, unknown>) || {},
+                  });
+                }
+              }
             }
-            emittedAnyText = true;
-            sendEvent({ type: "delta", text });
-          }
 
-          const gChunks = c.candidates?.[0]?.groundingMetadata?.groundingChunks;
-          if (Array.isArray(gChunks)) {
-            for (const gc of gChunks) {
-              const uri = gc?.web?.uri;
-              const title = gc?.web?.title || uri;
-              if (uri && title) {
-                collectedSources.set(uri, title);
+            const text = c.text;
+            if (text) {
+              if (!emittedAnyText) {
+                clearInterval(heartbeat);
+              }
+              emittedAnyText = true;
+              roundEmitted += text;
+              sendEvent({ type: "delta", text });
+            }
+
+            const gm = c.candidates?.[0]?.groundingMetadata;
+            const gChunks = gm?.groundingChunks;
+            if (Array.isArray(gChunks)) {
+              for (const gc of gChunks) {
+                const uri = gc?.web?.uri;
+                const title = gc?.web?.title || uri;
+                if (uri && title) {
+                  collectedSources.set(uri, title);
+                }
+              }
+            }
+            if (Array.isArray(gm?.webSearchQueries)) {
+              for (const q of gm.webSearchQueries) {
+                if (typeof q === "string" && q.trim()) collectedQueries.add(q.trim());
               }
             }
           }
+
+          if (pendingToolCalls.length > 0 && round < 2) {
+            sendEvent({
+              type: "status",
+              stage: `OpenManus: Running ${pendingToolCalls[0].name}...`,
+            });
+            const toolResponseParts: Part[] = [];
+            for (const tc of pendingToolCalls) {
+              toolsUsed.push(tc.name);
+              const resultObj = await executeOpenManusTool(tc.name, tc.args);
+              toolResponseParts.push({
+                functionResponse: {
+                  ...(tc.id ? { id: tc.id } : {}),
+                  name: tc.name,
+                  response: resultObj,
+                },
+              });
+            }
+            if (modelPartsForTurn.length > 0) {
+              loopContents.push({ role: "model", parts: modelPartsForTurn });
+            } else {
+              loopContents.push({
+                role: "model",
+                parts: pendingToolCalls.map((tc) => ({
+                  functionCall: { id: tc.id, name: tc.name, args: tc.args },
+                })),
+              });
+            }
+            loopContents.push({ role: "user", parts: toolResponseParts });
+            continue;
+          }
+
+          break;
         }
 
-        if (!emittedAnyText) {
+        if (!emittedAnyText || !roundEmitted.trim()) {
           fallbackPath.push(`${options.label} empty stream`);
           return false;
         }
 
-        const groundingSources = Array.from(collectedSources.entries()).map(
-          ([url, title]) => ({ url, title })
-        );
-
-        sendEvent({
-          type: "meta",
-          engineUsed: options.label,
-          fallbackPath,
-          groundingSources,
-        });
+        finalText = roundEmitted;
+        winningEngine =
+          toolsUsed.length > 0
+            ? `OpenManus Agent · ${options.label}`
+            : options.enableSearch
+              ? `OpenManus · ${options.label} · Search Grounded`
+              : `OpenManus · ${options.label}`;
+        finalSources = Array.from(collectedSources.entries()).map(([url, title]) => ({
+          url,
+          title,
+          domain: getUrlDomain(url),
+        }));
+        finalSearchQueries = Array.from(collectedQueries);
+        if (finalSources.length > 0) groundingFetched = true;
         return true;
       } catch (err) {
         const info = classifyGeminiError(err);
@@ -1009,37 +1400,273 @@ async function startServer() {
       }
     };
 
-    const tier1FirstTokenTimeout = mode === "code" ? 7000 : 6500;
+    const tryGemmaGoogleApiStream = async (
+      gemmaModel: string,
+      label: string,
+      timeoutMs = 14000
+    ): Promise<boolean> => {
+      if (!ai) return false;
+      const heartbeat = setInterval(() => {
+        sendEvent({
+          type: "status",
+          stage: `OpenManus · ${label}...`,
+        });
+      }, 2400);
+      try {
+        const contents = buildGeminiContents(messages, true);
+        if (contents.length > 0 && contents[0].role === "user") {
+          contents[0].parts = [
+            { text: `[Instructions]\n${effectiveSystemInstruction}\n\n[Request]\n` },
+            ...(contents[0].parts || []),
+          ];
+        }
+        const streamPromise = ai.models.generateContentStream({
+          model: gemmaModel,
+          contents,
+        });
+        const openTimeout = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Timed out after ${timeoutMs}ms`)), timeoutMs)
+        );
+        const stream = await Promise.race([streamPromise, openTimeout]);
+        let emitted = "";
+        for await (const chunk of stream) {
+          const t = (chunk as GenerateContentResponse).text;
+          if (t) {
+            if (!emitted) clearInterval(heartbeat);
+            emitted += t;
+            sendEvent({ type: "delta", text: t });
+          }
+        }
+        if (!emitted.trim()) return false;
+        finalText = emitted;
+        winningEngine = `OpenManus · ${label}`;
+        return true;
+      } catch (err) {
+        const info = classifyGeminiError(err);
+        fallbackPath.push(`${label} (${info.status}): ${info.message.slice(0, 60)}`);
+        return false;
+      } finally {
+        clearInterval(heartbeat);
+      }
+    };
 
-    // Tier 1 (BEST FIRST): Gemini 4 Hydrogen Deep Reasoning (fast first-token probe + 15m cooldown on stall so UX stays snappy)
-    if (Date.now() >= gemini4CooldownUntil) {
+    const tier1FirstTokenTimeout =
+      thinkingLevel === "XHIGH"
+        ? 16000
+        : thinkingLevel === "HIGH"
+          ? 13000
+          : mode === "code"
+            ? 11000
+            : 9000;
+
+    // If Search Grounding is active for a non-Gemini model (or when Gemini key is absent), fetch grounded Google/Web context upfront
+    const wantsNonGeminiPreferred =
+      Boolean(preferredModel && preferredModel !== "auto" && !preferredModel.toLowerCase().startsWith("gemini-"));
+    if (effectiveWebSearch && (wantsNonGeminiPreferred || !ai)) {
+      const grounded = await fetchGoogleOrWebGroundingContext(latestUserText, ai);
+      groundingFetched = true;
+      if (grounded.sources.length > 0) finalSources = grounded.sources;
+      if (grounded.queries.length > 0) finalSearchQueries = grounded.queries;
+      if (grounded.summary) {
+        effectiveSystemInstruction = `${baseSystemInstruction}\n\n[Live Search Grounding Context — Current date: ${new Date().toISOString().slice(0, 10)}]\n${grounded.summary}\nUse these verified up-to-date facts cleanly in your answer.`;
+      }
+    }
+
+    // Targeted Model Routing if the user explicitly chose ANY specific model
+    if (!succeeded && preferredModel && preferredModel !== "auto") {
+      sendEvent({
+        type: "status",
+        stage: `OpenManus: Routing to ${preferredModel}...`,
+      });
+      const lowerPref = preferredModel.toLowerCase();
+
+      if (/^gemma-3-(27b|12b|4b)-it$/i.test(preferredModel)) {
+        const label =
+          lowerPref.includes("27b")
+            ? "Google Gemma 3 27B IT"
+            : lowerPref.includes("12b")
+              ? "Google Gemma 3 12B IT"
+              : "Google Gemma 3 4B IT";
+        succeeded = await tryGemmaGoogleApiStream(lowerPref, label, 15000);
+        if (!succeeded) {
+          const hfId = `google/${lowerPref}`;
+          const hfOut =
+            (await callHfRouterChat(hfId, messages, effectiveSystemInstruction, 12000)) ||
+            (await callOllamaIfConfigured(lowerPref.replace("-it", ""), messages, effectiveSystemInstruction, 12000));
+          if (hfOut?.text) {
+            finalText = hfOut.text;
+            winningEngine = `OpenManus · ${label}`;
+            sendEvent({ type: "delta", text: finalText });
+            succeeded = true;
+          }
+        }
+        if (!succeeded) {
+          const hfSpaceOut = await callHfCodingSpaceFallback(messages, effectiveSystemInstruction);
+          if (hfSpaceOut?.text) {
+            finalText = hfSpaceOut.text;
+            winningEngine = `OpenManus · ${hfSpaceOut.model}`;
+            sendEvent({ type: "delta", text: finalText });
+            succeeded = true;
+          }
+        }
+        if (!succeeded) {
+          try {
+            const gemmaHorde = await callAiHordeTextPool(
+              messages,
+              effectiveSystemInstruction,
+              10500,
+              "all",
+              [
+                "koboldcpp/gemma-4-31B-it-heretic",
+                "koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
+                "koboldcpp/gemma-3-270m-it-F16",
+              ]
+            );
+            finalText = gemmaHorde.text;
+            winningEngine = `OpenManus · ${gemmaHorde.model}`;
+            sendEvent({ type: "delta", text: finalText });
+            succeeded = true;
+          } catch {
+            // continue to standard cascade below
+          }
+        }
+      } else if (/codegemma/i.test(lowerPref)) {
+        const cgOut =
+          (await callHfRouterChat("google/codegemma-7b-it", messages, effectiveSystemInstruction, 12000)) ||
+          (await callOllamaIfConfigured("codegemma:7b-instruct", messages, effectiveSystemInstruction, 12000));
+        if (cgOut?.text) {
+          finalText = cgOut.text;
+          winningEngine = "OpenManus · Google CodeGemma 7B IT";
+          sendEvent({ type: "delta", text: finalText });
+          succeeded = true;
+        }
+        if (!succeeded) {
+          // If HF_TOKEN/Ollama not provided, try Gemma 3 coding API or live Qwen/Gemma coding pool
+          const g3Code = await tryGemmaGoogleApiStream("gemma-3-27b-it", "CodeGemma / Gemma 3 27B", 12000);
+          if (g3Code) succeeded = true;
+        }
+        if (!succeeded) {
+          try {
+            const codeHorde = await callAiHordeTextPool(
+              messages,
+              effectiveSystemInstruction,
+              10500,
+              "flagship",
+              [
+                "Qwen/Qwen3.8-Flash-Next",
+                "koboldcpp/gemma-4-31B-it-heretic",
+                "koboldcpp/Qwen3-14B",
+              ]
+            );
+            finalText = codeHorde.text;
+            winningEngine = `OpenManus · CodeGemma Routing (${codeHorde.model})`;
+            sendEvent({ type: "delta", text: finalText });
+            succeeded = true;
+          } catch {
+            // continue to standard cascade
+          }
+        }
+      } else if (lowerPref.startsWith("gemini-")) {
+        succeeded = await tryGeminiStream({
+          model: preferredModel,
+          label: preferredModel,
+          thinking: lowerPref === "gemini-4-hydrogen" ? mapThinkingLevel(thinkingLevel) : undefined,
+          enableSearch: effectiveWebSearch,
+          includeBinary: true,
+          timeoutMs: tier1FirstTokenTimeout,
+        });
+      } else if (lowerPref === "openai-fast" || lowerPref === "openai" || lowerPref === "gpt-oss-20b") {
+        try {
+          const pollRes = await callPollinationsTextFallback(messages, effectiveSystemInstruction, 15000);
+          finalText = pollRes.text;
+          winningEngine = `OpenManus · ${pollRes.model}`;
+          sendEvent({ type: "delta", text: finalText });
+          succeeded = true;
+        } catch {
+          // continue to cascade
+        }
+      } else {
+        const rosterMatch = OPEN_SOURCE_CODING_ROSTER.find(
+          (m) => m.id.toLowerCase() === lowerPref || m.name.toLowerCase() === lowerPref
+        );
+        if (rosterMatch?.provider === "hf-router") {
+          const hfOut = await callHfRouterChat(rosterMatch.id, messages, effectiveSystemInstruction, 13000);
+          if (hfOut?.text) {
+            finalText = hfOut.text;
+            winningEngine = `OpenManus · ${rosterMatch.name}`;
+            sendEvent({ type: "delta", text: finalText });
+            succeeded = true;
+          }
+        } else if (rosterMatch?.provider === "hf-space") {
+          const spOut = await callHfCodingSpaceFallback(messages, effectiveSystemInstruction);
+          if (spOut?.text) {
+            finalText = spOut.text;
+            winningEngine = `OpenManus · ${spOut.model}`;
+            sendEvent({ type: "delta", text: finalText });
+            succeeded = true;
+          }
+        } else {
+          try {
+            const hordeTarget = await callAiHordeTextPool(
+              messages,
+              effectiveSystemInstruction,
+              11500,
+              "all",
+              [rosterMatch?.id || preferredModel]
+            );
+            finalText = hordeTarget.text;
+            winningEngine = `OpenManus · ${hordeTarget.model}`;
+            sendEvent({ type: "delta", text: finalText });
+            succeeded = true;
+          } catch {
+            // continue to cascade
+          }
+        }
+      }
+    }
+
+    // Tier 1 (BEST FIRST): OpenManus + Gemini 4 Hydrogen Deep Reasoning (with Google Search Grounding when relevant)
+    if (!succeeded && Date.now() >= gemini4CooldownUntil) {
       succeeded = await tryGeminiStream({
         model: "gemini-4-hydrogen",
         label: `Gemini 4 Hydrogen (${thinkingLevel})`,
         thinking: mapThinkingLevel(thinkingLevel),
-        enableSearch: useWebSearch,
+        enableSearch: effectiveWebSearch,
         includeBinary: true,
         timeoutMs: tier1FirstTokenTimeout,
       });
       if (!succeeded && !keyErrorDetected) {
-        gemini4CooldownUntil = Date.now() + 15 * 60 * 1000;
+        const lastFail = fallbackPath[fallbackPath.length - 1] || "";
+        if (/429|resource_exhausted/i.test(lastFail)) {
+          gemini4CooldownUntil = Date.now() + 20 * 1000;
+        } else if (!/400|403/i.test(lastFail)) {
+          await new Promise((r) => setTimeout(r, 450));
+          succeeded = await tryGeminiStream({
+            model: "gemini-4-hydrogen",
+            label: "Gemini 4 Hydrogen (Retry)",
+            thinking: ThinkingLevel.LOW,
+            enableSearch: effectiveWebSearch,
+            includeBinary: true,
+            timeoutMs: 10000,
+          });
+        }
       }
-    } else {
-      fallbackPath.push("Gemini 4 Hydrogen fast bypass active");
+    } else if (!succeeded) {
+      fallbackPath.push("Gemini 4 Hydrogen brief rate cooldown");
     }
 
-    // Tier 2: Gemini 3.1 Flash Lite (Free high-speed flagship backup)
+    // Tier 2: OpenManus + Gemini 3.1 Flash Lite (Free high-speed backup)
     if (!succeeded && !keyErrorDetected) {
       succeeded = await tryGeminiStream({
         model: "gemini-3.1-flash-lite",
         label: "Gemini 3.1 Flash Lite",
-        enableSearch: useWebSearch,
+        enableSearch: effectiveWebSearch,
         includeBinary: true,
-        timeoutMs: 24000,
+        timeoutMs: 14000,
       });
     }
 
-    // Tier 3: Gemini 3.1 Flash Lite with extracted text-only fallback if binary payload failed
+    // Tier 3: OpenManus + Gemini 3.1 Flash Lite with extracted text-only fallback if binary payload failed
     if (!succeeded && !keyErrorDetected) {
       const hasBinary = messages.some((m) =>
         m.attachments?.some((a) => a.kind === "pdf" || a.kind === "image")
@@ -1050,23 +1677,64 @@ async function startServer() {
           label: "Gemini 3.1 Flash Lite (Document Text)",
           enableSearch: false,
           includeBinary: false,
-          timeoutMs: 16000,
+          timeoutMs: 12000,
         });
       }
     }
 
-    // Tier 4: Flagship Open-Source >24B Cluster FIRST (Behemoth 128B, Gemma 4 31B, Skyfall 31B, Qwen 3.6 35B, Qwen 3.8, Cydonia 24B)
+    // Tier 3.5: Google Gemma 3 27B IT (Gemini API / HF Router if configured)
+    if (!succeeded && !keyErrorDetected) {
+      succeeded = await tryGemmaGoogleApiStream("gemma-3-27b-it", "Google Gemma 3 27B IT", 12000);
+    }
+
+    // Tier 4: OpenManus + Race Pollinations Open-Weight + HuggingFace Coding Spaces concurrently (2-6s response!)
+    if (!succeeded) {
+      if (effectiveWebSearch && !groundingFetched) {
+        const grounded = await fetchGoogleOrWebGroundingContext(latestUserText, null);
+        groundingFetched = true;
+        if (grounded.sources.length > 0) finalSources = grounded.sources;
+        if (grounded.queries.length > 0) finalSearchQueries = grounded.queries;
+        if (grounded.summary) {
+          effectiveSystemInstruction = `${baseSystemInstruction}\n\n[Live Search Grounding Context — Current date: ${new Date().toISOString().slice(0, 10)}]\n${grounded.summary}\nUse these verified up-to-date facts cleanly in your answer.`;
+        }
+      }
+      sendEvent({
+        type: "status",
+        stage: mode === "code" ? "OpenManus: Engineering solution..." : "OpenManus: Thinking...",
+      });
+      try {
+        const raceWinner = await Promise.any([
+          callPollinationsTextFallback(messages, effectiveSystemInstruction, 14000),
+          callHfCodingSpaceFallback(messages, effectiveSystemInstruction).then((hf) => {
+            if (!hf) throw new Error("HF spaces unavailable");
+            return hf;
+          }),
+          ...(process.env.HF_TOKEN?.trim()
+            ? [
+                callHfRouterChat("google/codegemma-7b-it", messages, effectiveSystemInstruction, 10000).then((cg) => {
+                  if (!cg) throw new Error("CodeGemma router unavailable");
+                  return cg;
+                }),
+              ]
+            : []),
+        ]);
+        finalText = raceWinner.text;
+        winningEngine = `OpenManus · ${raceWinner.model}`;
+        sendEvent({ type: "delta", text: finalText });
+        succeeded = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        fallbackPath.push(`Open-Weight Fast Race (${msg})`);
+      }
+    }
+
+    // Tier 5: OpenManus + Flagship Open-Source >24B AI Horde Cluster
     if (!succeeded) {
       try {
-        sendEvent({ type: "status", stage: mode === "code" ? "Engineering solution..." : "Thinking..." });
-        const flagshipHorde = await callAiHordeTextPool(messages, systemInstruction, 15000, "flagship");
-        sendEvent({ type: "delta", text: flagshipHorde.text });
-        sendEvent({
-          type: "meta",
-          engineUsed: flagshipHorde.model,
-          fallbackPath,
-          groundingSources: [],
-        });
+        const flagshipHorde = await callAiHordeTextPool(messages, effectiveSystemInstruction, 10000, "flagship");
+        finalText = flagshipHorde.text;
+        winningEngine = `OpenManus · ${flagshipHorde.model}`;
+        sendEvent({ type: "delta", text: finalText });
         succeeded = true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1074,58 +1742,41 @@ async function startServer() {
       }
     }
 
-    // Tier 5: Open-Weight GPT-OSS 20B Reasoning (Pollinations OpenAI-Compatible)
+    // Tier 6: OpenManus + High-Speed Compact AI Horde Backup Pool
     if (!succeeded) {
       try {
-        const text = await callPollinationsTextFallback(
-          messages,
-          systemInstruction
-        );
-        sendEvent({ type: "delta", text });
-        sendEvent({
-          type: "meta",
-          engineUsed: "GPT-OSS 20B (Open-Weight)",
-          fallbackPath,
-          groundingSources: [],
-        });
-        succeeded = true;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        fallbackPath.push(`Pollinations failed (${msg})`);
-      }
-    }
-
-    // Tier 6: HuggingFace Flagship Coding & Reasoning Spaces (DeepSeek-V4-Pro, Gemma 3 12B, Gemma 2 9B, DeepSeek-R1)
-    if (!succeeded) {
-      const hfOut = await callHfCodingSpaceFallback(messages, systemInstruction);
-      if (hfOut) {
-        sendEvent({ type: "delta", text: hfOut.text });
-        sendEvent({
-          type: "meta",
-          engineUsed: hfOut.model,
-          fallbackPath,
-          groundingSources: [],
-        });
-        succeeded = true;
-      }
-    }
-
-    // Tier 7: High-Speed Mid/Compact Open-Source Backup Pool (Qwen3 14B, Rocinante 12B, NemoMix 12B, Llama 3 8B)
-    if (!succeeded) {
-      try {
-        const backupHorde = await callAiHordeTextPool(messages, systemInstruction, 15000, "backup");
-        sendEvent({ type: "delta", text: backupHorde.text });
-        sendEvent({
-          type: "meta",
-          engineUsed: backupHorde.model,
-          fallbackPath,
-          groundingSources: [],
-        });
+        const backupHorde = await callAiHordeTextPool(messages, effectiveSystemInstruction, 12000, "backup");
+        finalText = backupHorde.text;
+        winningEngine = `OpenManus · ${backupHorde.model}`;
+        sendEvent({ type: "delta", text: finalText });
         succeeded = true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         fallbackPath.push(`Open-Source Backup Pool (${msg})`);
       }
+    }
+
+    // OpenManus Post-Generation Act-Observe Sandbox Verification & Autonomous Self-Healing
+    if (succeeded && finalText) {
+      if (/```[a-zA-Z0-9_+#-]*[ \t]*(?:\r?\n|<!--|\/\*|\/\/)/.test(finalText)) {
+        const verified = await verifyAndHealMarkdownArtifacts(
+          finalText,
+          repairCodeInternal,
+          (stage) => sendEvent({ type: "status", stage })
+        );
+        if (verified.changed) {
+          finalText = verified.markdown;
+          sendEvent({ type: "replace", text: finalText });
+        }
+      }
+
+      sendEvent({
+        type: "meta",
+        engineUsed: winningEngine || "OpenManus",
+        fallbackPath,
+        groundingSources: finalSources,
+        searchQueries: finalSearchQueries,
+      });
     }
 
     if (!succeeded) {
@@ -1146,1707 +1797,9 @@ async function startServer() {
     res.end();
   });
 
-  // Cooldown tracking for HF Spaces, Pollinations & Gemini-4
-  let gemini4CooldownUntil = 0;
-  let serverZeroGpuImageBlockedUntil = 0;
-  let serverZeroGpuVideoBlockedUntil = 0;
-  let hfFluxMergedCooldownUntil = 0;
-  let hfFlux2CooldownUntil = 0;
-  let hfQwen21CooldownUntil = 0;
-  let hfKreaCooldownUntil = 0;
-  let hfZImageCooldownUntil = 0;
-  let hfFluxCooldownUntil = 0;
-  let hfSanaSprintCooldownUntil = 0;
-  let pollinationsCooldownUntil = 0;
-  let aiHordeLock: Promise<unknown> = Promise.resolve();
 
-  function mapZImageResolution(ratio: string): string {
-    switch (ratio) {
-      case "16:9":
-        return "1280x720 ( 16:9 )";
-      case "9:16":
-        return "720x1280 ( 9:16 )";
-      case "4:3":
-        return "1152x864 ( 4:3 )";
-      case "3:4":
-        return "864x1152 ( 3:4 )";
-      case "1:1":
-      default:
-        return "1024x1024 ( 1:1 )";
-    }
-  }
 
-  function mapQwenAspectRatio(ratio: string): string {
-    const allowed = new Set(["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16"]);
-    return allowed.has(ratio) ? ratio : "1:1";
-  }
 
-  let hfFluxDevCooldownUntil = 0;
-  let hfSd35CooldownUntil = 0;
-  let hfQwenImageCooldownUntil = 0;
-
-  function extractGradioImageUrl(parsed: unknown, spaceUrl?: string): string | null {
-    const queue: unknown[] = [parsed];
-    while (queue.length > 0) {
-      const cur = queue.shift();
-      if (!cur || typeof cur !== "object") continue;
-      if (Array.isArray(cur)) {
-        queue.push(...cur);
-        continue;
-      }
-      const obj = cur as Record<string, unknown>;
-      if (
-        typeof obj.url === "string" &&
-        obj.url.startsWith("http") &&
-        !/\.(mp4|webm|mov)(\?|$)/i.test(obj.url)
-      ) {
-        return obj.url;
-      }
-      if (typeof obj.path === "string" && spaceUrl && !/\.(mp4|webm|mov)(\?|$)/i.test(obj.path)) {
-        return `${spaceUrl}/gradio_api/file=${obj.path}`;
-      }
-      if (obj.image && typeof obj.image === "object") {
-        const im = obj.image as Record<string, unknown>;
-        if (typeof im.url === "string" && im.url.startsWith("http")) return im.url;
-        if (typeof im.path === "string" && spaceUrl) return `${spaceUrl}/gradio_api/file=${im.path}`;
-      }
-    }
-    return null;
-  }
-
-  async function cropBottomWatermarkServer(
-    buf: Buffer,
-    cropFraction = 0.12
-  ): Promise<{ dataUrl: string; mimeType: string }> {
-    const meta = await sharp(buf).metadata();
-    const w = meta.width || 1024;
-    const h = meta.height || 1024;
-    const croppedH = Math.max(64, Math.round(h * (1 - cropFraction)));
-    const outBuf = await sharp(buf)
-      .extract({ left: 0, top: 0, width: w, height: croppedH })
-      .jpeg({ quality: 92 })
-      .toBuffer();
-    return {
-      dataUrl: `data:image/jpeg;base64,${outBuf.toString("base64")}`,
-      mimeType: "image/jpeg",
-    };
-  }
-
-  async function callServerPollinationsCropped(
-    prompt: string,
-    width: number,
-    height: number,
-    modelsToTry: string[],
-    fallbackPath?: string[]
-  ): Promise<{ dataUrl: string; mimeType: string; engine: string; remoteUrl?: string } | null> {
-    if (Date.now() < pollinationsCooldownUntil) {
-      fallbackPath?.push("Server Pollinations IP in 402 cooldown");
-      return null;
-    }
-
-    const fetchHeight = Math.min(1408, Math.round(height / 0.92 / 8) * 8);
-    const fetchWidth = Math.min(1408, Math.round(width / 8) * 8);
-    let maxWaitSec402 = 0;
-    let non402Attempted = false;
-
-    for (const model of modelsToTry) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 14000);
-      const seed = hashPrompt(`${prompt}_${model}_${Date.now()}`);
-      const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${fetchWidth}&height=${fetchHeight}&model=${model}&nologo=true&seed=${seed}`;
-      try {
-        const resp = await fetch(url, { signal: controller.signal });
-        if (!resp.ok) {
-          if (resp.status === 402) {
-            const hdrRetry = Number(resp.headers.get("retry-after"));
-            let bodyRetry = 25;
-            try {
-              const errBody = await resp.text();
-              const m = errBody.match(/retry after\s+(\d+)\s*s/i);
-              if (m) bodyRetry = Number(m[1]);
-            } catch {
-              // ignore
-            }
-            const waitSec =
-              Number.isFinite(hdrRetry) && hdrRetry > 0
-                ? hdrRetry
-                : Number.isFinite(bodyRetry) && bodyRetry > 0
-                  ? bodyRetry
-                  : 25;
-            maxWaitSec402 = Math.max(maxWaitSec402, waitSec);
-            fallbackPath?.push(`Server ${model} HTTP 402 (cooldown ${waitSec}s)`);
-            continue;
-          }
-          non402Attempted = true;
-          fallbackPath?.push(`Server ${model} HTTP ${resp.status}`);
-          continue;
-        }
-        non402Attempted = true;
-        const ctype = resp.headers.get("content-type") || "";
-        if (!ctype.startsWith("image/")) {
-          fallbackPath?.push(`Server ${model} non-image response`);
-          continue;
-        }
-        const rawBuf = Buffer.from(await resp.arrayBuffer());
-        if (rawBuf.length < 2500) {
-          fallbackPath?.push(`Server ${model} tiny payload`);
-          continue;
-        }
-        const cropped = await cropBottomWatermarkServer(rawBuf, 0.07);
-        const labelMap: Record<string, string> = {
-          flux: "FLUX.1 Server (Open-Source Flagship)",
-          "flux-realism": "FLUX-Realism (Open-Source)",
-        };
-        return {
-          dataUrl: cropped.dataUrl,
-          mimeType: cropped.mimeType,
-          engine: labelMap[model] || `${model} (Open-Source)`,
-          remoteUrl: url,
-        };
-      } catch (err) {
-        non402Attempted = true;
-        const msg = err instanceof Error ? err.message : "timeout";
-        fallbackPath?.push(`Server ${model} failed (${msg})`);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    if (!non402Attempted && maxWaitSec402 > 0) {
-      pollinationsCooldownUntil = Date.now() + Math.min(18, Math.max(4, maxWaitSec402 + 1)) * 1000;
-    }
-    return null;
-  }
-
-  let hordeImageModelsCache: {
-    at: number;
-    models: Array<{ name: string; count: number; eta: number }>;
-  } = { at: 0, models: [] };
-
-  async function getTieredPhotorealisticHordeModels(
-    tier: "flagship" | "backup" = "flagship"
-  ): Promise<string[]> {
-    const now = Date.now();
-    if (now - hordeImageModelsCache.at > 45000 || hordeImageModelsCache.models.length === 0) {
-      try {
-        const r = await fetch("https://aihorde.net/api/v2/status/models?type=image", {
-          signal: AbortSignal.timeout(4500),
-        });
-        if (r.ok) {
-          const list = (await r.json()) as Array<{ name: string; count?: number; eta?: number }>;
-          if (Array.isArray(list)) {
-            hordeImageModelsCache = {
-              at: now,
-              models: list
-                .filter((m) => (m.count || 0) >= 1)
-                .map((m) => ({
-                  name: m.name,
-                  count: Number(m.count || 0),
-                  eta: Number(m.eta ?? 999),
-                })),
-            };
-          }
-        }
-      } catch {
-        // use prior cache
-      }
-    }
-
-    // Best-first XL / photorealistic models that succeed cleanly within free anonymous <=5 kudos budget
-    const flagshipPool = [
-      "SDXL 1.0",
-      "AlbedoBase XL 3.1",
-      "AlbedoBase XL (SDXL)",
-      "DreamShaper XL",
-      "Juggernaut XL",
-      "RealVisXL",
-      "ZavyChromaXL",
-      "AAM XL",
-      "Flux.1-Schnell fp8 (Compact)",
-      "Z-Image-Turbo",
-    ];
-    const fastBackupPool = [
-      "Deliberate 3.0",
-      "ICBINP - I Can't Believe It's Not Photography",
-      "AbsoluteReality",
-      "Realistic Vision",
-      "majicMIX realistic",
-      "Edge Of Realism",
-      "Deliberate",
-      "Dreamshaper",
-      "Analog Madness",
-      "Epic Diffusion",
-    ];
-    const statMap = new Map(hordeImageModelsCache.models.map((m) => [m.name, m]));
-    const selectedPool = tier === "flagship" ? flagshipPool : fastBackupPool;
-    const maxEta = tier === "flagship" ? 45 : 25;
-
-    const online = selectedPool
-      .filter((name) => {
-        const s = statMap.get(name);
-        return s && s.count >= 1 && s.eta <= maxEta;
-      })
-      .sort((a, b) => (statMap.get(a)?.eta ?? 99) - (statMap.get(b)?.eta ?? 99));
-
-    if (online.length > 0) {
-      return online.slice(0, 6);
-    }
-    if (tier === "flagship") {
-      return ["SDXL 1.0", "DreamShaper XL", "AlbedoBase XL 3.1", "Deliberate 3.0"];
-    }
-    return [
-      "Deliberate 3.0",
-      "ICBINP - I Can't Believe It's Not Photography",
-      "AbsoluteReality",
-      "Realistic Vision",
-      "Dreamshaper",
-    ];
-  }
-
-  async function callAiHordeImageBatchOnce(
-    prompt: string,
-    width: number,
-    height: number,
-    count = 1,
-    fallbackPath?: string[],
-    maxWaitMs = 20000,
-    tier: "flagship" | "backup" = "flagship"
-  ): Promise<Array<{ dataUrl: string; mimeType: string; engine: string }>> {
-    // Respect AI Horde rate limit (max 2 requests/sec) and strictly stay under <= 5.0 free anonymous kudos cap
-    await new Promise((r) => setTimeout(r, 650));
-
-    let hordeW = 512;
-    let hordeH = 512;
-    const ratio = width / Math.max(1, height);
-    if (ratio >= 1.25) {
-      hordeW = 576;
-      hordeH = 384;
-    } else if (ratio <= 0.8) {
-      hordeW = 384;
-      hordeH = 576;
-    }
-
-    const chosenModels = await getTieredPhotorealisticHordeModels(tier);
-    const hasXl = chosenModels.some((m) => /xl|flux|z-image/i.test(m));
-    // Empirically verified: 512x512/576x384 at steps=8 (XL) or steps=12..14 (SD1.5) costs 4.0-5.0 kudos (always HTTP 202 free!)
-    const safeSteps = hasXl ? 8 : count > 1 ? 12 : 14;
-    const safeN = hasXl ? 1 : Math.min(3, Math.max(1, count));
-
-    const isStylized = /\b(?:anime|cartoon|illustration|vector|pixel|manga|chibi|2d|stylized|3d render|concept art)\b/i.test(
-      prompt
-    );
-    const negPrompt = isStylized
-      ? "blurry, low quality, distorted, deformed, watermark, text, signature"
-      : "blurry, low quality, cartoon, anime, illustration, distorted, deformed, watermark, text, signature";
-    const hordePrompt = prompt.includes("###") ? prompt : `${prompt} ### ${negPrompt}`;
-
-    const submitCtrl = new AbortController();
-    const submitTimer = setTimeout(() => submitCtrl.abort(), 7000);
-    try {
-      const submitRes = await fetch("https://aihorde.net/api/v2/generate/async", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          apikey: "0000000000",
-          "Client-Agent": "KestrelAI:1.0:support@kestrel.ai",
-        },
-        body: JSON.stringify({
-          prompt: hordePrompt,
-          params: {
-            width: hordeW,
-            height: hordeH,
-            steps: safeSteps,
-            cfg_scale: hasXl ? 5.5 : 6.5,
-            n: safeN,
-          },
-          models: chosenModels,
-          nsfw: false,
-          censor_nsfw: true,
-        }),
-        signal: submitCtrl.signal,
-      });
-      clearTimeout(submitTimer);
-
-      if (!submitRes.ok) {
-        fallbackPath?.push(`AI Horde submit HTTP ${submitRes.status}`);
-        return [];
-      }
-      const submitJson = (await submitRes.json()) as { id?: string };
-      if (!submitJson.id) {
-        fallbackPath?.push("AI Horde missing job id");
-        return [];
-      }
-
-      const deadline = Date.now() + maxWaitMs;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 1100));
-        const stRes = await fetch(
-          `https://aihorde.net/api/v2/generate/status/${submitJson.id}`,
-          { signal: AbortSignal.timeout(4500) }
-        );
-        if (!stRes.ok) continue;
-        const st = (await stRes.json()) as {
-          done?: boolean;
-          faulted?: boolean;
-          generations?: Array<{ img?: string; model?: string }>;
-        };
-        if (st.faulted) {
-          fallbackPath?.push("AI Horde worker faulted");
-          return [];
-        }
-        if (st.done && Array.isArray(st.generations) && st.generations.length > 0) {
-          const decoded = await Promise.all(
-            st.generations.map(async (gen) => {
-              const imgStr = gen.img;
-              if (!imgStr) return null;
-              let imgBuf: Buffer | null = null;
-              let mimeType = "image/jpeg";
-              try {
-                if (imgStr.startsWith("http")) {
-                  const imgRes = await fetch(imgStr, { signal: AbortSignal.timeout(7000) });
-                  if (!imgRes.ok) return null;
-                  imgBuf = Buffer.from(await imgRes.arrayBuffer());
-                } else {
-                  imgBuf = Buffer.from(imgStr, "base64");
-                }
-                if (!imgBuf || imgBuf.length < 2000) return null;
-                const targetW = Math.min(1280, Math.max(hordeW, Math.round(width)));
-                const targetH = Math.min(1280, Math.max(hordeH, Math.round(height)));
-                imgBuf = await sharp(imgBuf)
-                  .resize(targetW, targetH, { kernel: "lanczos3", fit: "cover" })
-                  .sharpen({ sigma: 0.65 })
-                  .jpeg({ quality: 92 })
-                  .toBuffer();
-                return {
-                  dataUrl: `data:${mimeType};base64,${imgBuf.toString("base64")}`,
-                  mimeType,
-                  engine: `${gen.model || "SDXL"} · AI Horde (Open-Source)`,
-                };
-              } catch {
-                return null;
-              }
-            })
-          );
-          return decoded.filter(
-            (x): x is { dataUrl: string; mimeType: string; engine: string } => x !== null
-          );
-        }
-      }
-      fallbackPath?.push("AI Horde queue wait exceeded");
-      return [];
-    } catch (err) {
-      clearTimeout(submitTimer);
-      const msg = err instanceof Error ? err.message : "timeout";
-      fallbackPath?.push(`AI Horde failed (${msg})`);
-      return [];
-    }
-  }
-
-  function callAiHordeImageBatch(
-    prompt: string,
-    width: number,
-    height: number,
-    count = 1,
-    fallbackPath?: string[],
-    maxWaitMs = 20000,
-    tier: "flagship" | "backup" = "flagship"
-  ): Promise<Array<{ dataUrl: string; mimeType: string; engine: string }>> {
-    const run = aiHordeLock.then(
-      () => callAiHordeImageBatchOnce(prompt, width, height, count, fallbackPath, maxWaitMs, tier),
-      () => callAiHordeImageBatchOnce(prompt, width, height, count, fallbackPath, maxWaitMs, tier)
-    );
-    aiHordeLock = run.catch(() => []);
-    return run;
-  }
-
-  async function callAiHordeImage(
-    prompt: string,
-    width: number,
-    height: number,
-    fallbackPath?: string[],
-    maxWaitMs = 22000
-  ): Promise<{ dataUrl: string; mimeType: string; engine: string } | null> {
-    const flagship = await callAiHordeImageBatch(prompt, width, height, 1, fallbackPath, Math.round(maxWaitMs * 0.55), "flagship");
-    if (flagship[0]) return flagship[0];
-    const backup = await callAiHordeImageBatch(prompt, width, height, 1, fallbackPath, Math.round(maxWaitMs * 0.6), "backup");
-    return backup[0] || null;
-  }
-
-  async function callHfImageGradioSpace(options: {
-    spaceUrl: string;
-    endpoint: string;
-    data: unknown[];
-    engineName: string;
-    timeoutMs: number;
-    onQuotaHit?: () => void;
-    fallbackPath?: string[];
-  }): Promise<{
-    dataUrl: string;
-    mimeType: string;
-    engine: string;
-    remoteUrl: string;
-    quotaHit: boolean;
-  } | null> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), options.timeoutMs);
-    try {
-      const postRes = await fetch(
-        `${options.spaceUrl}/gradio_api/call/${options.endpoint}`,
-        {
-          method: "POST",
-          headers: getHfHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ data: options.data }),
-          signal: controller.signal,
-        }
-      );
-      if (!postRes.ok) {
-        if (postRes.status === 429) {
-          options.onQuotaHit?.();
-        }
-        options.fallbackPath?.push(`${options.engineName} POST HTTP ${postRes.status}`);
-        return null;
-      }
-      const postJson = (await postRes.json()) as { event_id?: string };
-      if (!postJson.event_id) {
-        options.fallbackPath?.push(`${options.engineName} missing event_id`);
-        return null;
-      }
-
-      const sseRes = await fetch(
-        `${options.spaceUrl}/gradio_api/call/${options.endpoint}/${postJson.event_id}`,
-        { headers: getHfHeaders(), signal: controller.signal }
-      );
-      if (!sseRes.ok) {
-        options.fallbackPath?.push(`${options.engineName} SSE HTTP ${sseRes.status}`);
-        return null;
-      }
-      const sseText = await sseRes.text();
-      if (/event:\s*error/i.test(sseText)) {
-        if (/quota/i.test(sseText)) {
-          options.onQuotaHit?.();
-        }
-        options.fallbackPath?.push(`${options.engineName} queue/quota error`);
-        return null;
-      }
-
-      const completeMatch = sseText.match(/event:\s*complete[\r\n]+data:\s*(.+)/);
-      if (!completeMatch) {
-        options.fallbackPath?.push(`${options.engineName} incomplete stream`);
-        return null;
-      }
-      const parsed = JSON.parse(completeMatch[1]) as unknown;
-      const fileUrl = extractGradioImageUrl(parsed, options.spaceUrl);
-      if (!fileUrl) {
-        options.fallbackPath?.push(`${options.engineName} no image URL`);
-        return null;
-      }
-
-      const imgRes = await fetch(fileUrl, { headers: getHfHeaders(), signal: controller.signal });
-      if (!imgRes.ok) {
-        options.fallbackPath?.push(`${options.engineName} file HTTP ${imgRes.status}`);
-        return null;
-      }
-      const contentType = (imgRes.headers.get("content-type") || "image/webp").split(";")[0];
-      const buf = Buffer.from(await imgRes.arrayBuffer());
-      if (buf.length < 2000) {
-        options.fallbackPath?.push(`${options.engineName} tiny image payload`);
-        return null;
-      }
-      return {
-        dataUrl: `data:${contentType};base64,${buf.toString("base64")}`,
-        mimeType: contentType,
-        engine: options.engineName,
-        remoteUrl: fileUrl,
-        quotaHit: false,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "timeout";
-      options.fallbackPath?.push(`${options.engineName} failed (${msg})`);
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async function callFluxMergedL40S(
-    prompt: string,
-    width: number,
-    height: number,
-    fallbackPath?: string[]
-  ): Promise<{ dataUrl: string; mimeType: string; engine: string; remoteUrl: string } | null> {
-    if (Date.now() < hfFluxMergedCooldownUntil) {
-      fallbackPath?.push("FLUX.1-merged (L40S) in short cooldown");
-      return null;
-    }
-    const res = await callHfImageGradioSpace({
-      spaceUrl: "https://multimodalart-flux-1-merged.hf.space",
-      endpoint: "infer",
-      data: [prompt, 0, true, width, height, 3.5, 8],
-      engineName: "FLUX.1-merged (Dedicated L40S)",
-      timeoutMs: 13000,
-      fallbackPath,
-      onQuotaHit: () => {
-        hfFluxMergedCooldownUntil = Date.now() + 45000;
-      },
-    });
-    if (res) {
-      return {
-        dataUrl: res.dataUrl,
-        mimeType: res.mimeType,
-        engine: res.engine,
-        remoteUrl: res.remoteUrl,
-      };
-    }
-    hfFluxMergedCooldownUntil = Math.max(hfFluxMergedCooldownUntil, Date.now() + 25000);
-    return null;
-  }
-
-  async function callSanaSprintServer(
-    prompt: string,
-    width: number,
-    height: number,
-    fallbackPath?: string[]
-  ): Promise<{ dataUrl: string; mimeType: string; engine: string; remoteUrl: string } | null> {
-    if (Date.now() < hfSanaSprintCooldownUntil) return null;
-    const res = await callHfImageGradioSpace({
-      spaceUrl: "https://efficient-large-model-sanasprint.hf.space",
-      endpoint: "infer",
-      data: [prompt, "1.6B", 0, true, Math.min(1024, width), Math.min(1024, height), 4.5, 2],
-      engineName: "NVIDIA SanaSprint (Open-Source)",
-      timeoutMs: 12000,
-      fallbackPath,
-      onQuotaHit: () => {
-        hfSanaSprintCooldownUntil = Date.now() + 90000;
-      },
-    });
-    if (res) {
-      return {
-        dataUrl: res.dataUrl,
-        mimeType: res.mimeType,
-        engine: res.engine,
-        remoteUrl: res.remoteUrl,
-      };
-    }
-    hfSanaSprintCooldownUntil = Math.max(hfSanaSprintCooldownUntil, Date.now() + 30000);
-    return null;
-  }
-
-  // 100% Free, Watermark-Free Open-Source Image Generation Endpoint
-  app.post("/api/image", async (req, res) => {
-    const body = req.body as ImageRequestBody;
-    const rawPrompt = (body?.prompt || "").trim();
-    const aspectRatio = body?.aspectRatio || "1:1";
-    const style = body?.style || "photorealistic";
-    const enhancePrompt = body?.enhancePrompt !== false;
-
-    if (!rawPrompt) {
-      res.status(400).json({ error: "Please provide an image description." });
-      return;
-    }
-
-    const { width, height } = getDimensionsForAspectRatio(aspectRatio);
-    const styleDescriptors: Record<string, string> = {
-      photorealistic:
-        "shot on 85mm f/1.4 prime lens, natural volumetric lighting, subtle rim highlights, authentic micro-textures, balanced filmic exposure, crisp focus",
-      editorial:
-        "editorial medium-format film photography, directional key light, rich tonal contrast, architectural framing, subtle organic grain, lifelike skin and fabric texture",
-      vector:
-        "refined flat geometric vector illustration, clean crisp Bézier paths, harmonious limited palette, strong negative space, zero gradients or noise",
-      "3d-render":
-        "Octane path-traced studio 3D render, physically based subsurface scattering, soft global illumination, tactile matte clay and brushed metal materials, clean composition",
-      "concept-art":
-        "cinema production concept painting, atmospheric perspective, dramatic chiaroscuro lighting, expressive brushwork, rich environmental storytelling and depth",
-    };
-
-    let finalPrompt = `${rawPrompt}, ${styleDescriptors[style] || styleDescriptors.photorealistic}`.trim();
-    const fallbackPath: string[] = [];
-    const ai = getGeminiClient();
-
-    if (enhancePrompt && ai) {
-      try {
-        const enhPromise = ai.models.generateContent({
-          model: "gemini-3.1-flash-lite",
-          contents: `You are an expert photography and art director. Expand this prompt into one rich, concrete visual description (40-60 words, no quotes, no preamble, no "8k/masterpiece" buzzwords) in style "${style}":
-Specify subject posture/details, lighting direction and color temperature, lens/framing, background depth, and material textures.
-Input: ${rawPrompt}`,
-        });
-        const timeoutPromise = new Promise<null>((resolve) =>
-          setTimeout(() => resolve(null), 3200)
-        );
-        const enhResp = await Promise.race([enhPromise, timeoutPromise]);
-        const candidate = enhResp?.text?.trim().replace(/^["']|["']$/g, "");
-        if (candidate && candidate.length > 12 && candidate.length < 520) {
-          finalPrompt = candidate;
-        }
-      } catch {
-        fallbackPath.push("Prompt enhancer skipped");
-      }
-    }
-
-    let serverQuotaHits = 0;
-
-    const callHfGradioSpace = async (options: {
-      spaceUrl: string;
-      endpoint: string;
-      data: unknown[];
-      engineName: string;
-      timeoutMs: number;
-      onQuotaHit: () => void;
-    }): Promise<{ dataUrl: string; mimeType: string; engine: string } | null> => {
-      const r = await callHfImageGradioSpace({
-        ...options,
-        fallbackPath,
-        onQuotaHit: () => {
-          serverQuotaHits += 1;
-          options.onQuotaHit();
-        },
-      });
-      return r ? { dataUrl: r.dataUrl, mimeType: r.mimeType, engine: r.engine } : null;
-    };
-
-    let result: { dataUrl: string; mimeType: string; engine: string } | null = null;
-    let gotWatermarkFreeRaster = false;
-
-    if (style !== "vector") {
-      // Strictly BEST-FIRST -> Backups across verified working open-source models
-      if (Date.now() >= serverZeroGpuImageBlockedUntil) {
-        // 1. FLUX.2-dev (Flagship)
-        if (Date.now() >= hfFlux2CooldownUntil) {
-          result = await callHfGradioSpace({
-            spaceUrl: "https://black-forest-labs-flux-2-dev.hf.space",
-            endpoint: "infer",
-            data: [finalPrompt, [], 0, true, width, height, 24, 4, true],
-            engineName: "FLUX.2-dev (Open-Source Flagship)",
-            timeoutMs: 14000,
-            onQuotaHit: () => {
-              hfFlux2CooldownUntil = Date.now() + 90000;
-              serverZeroGpuImageBlockedUntil = Date.now() + 90000;
-            },
-          });
-        }
-
-        // 2. FLUX.1-dev (Flagship)
-        if (!result && serverQuotaHits === 0 && Date.now() >= hfFluxDevCooldownUntil) {
-          result = await callHfGradioSpace({
-            spaceUrl: "https://black-forest-labs-flux-1-dev.hf.space",
-            endpoint: "infer",
-            data: [finalPrompt, 0, true, width, height, 3.5, 24],
-            engineName: "FLUX.1-dev (Open-Source Flagship)",
-            timeoutMs: 14000,
-            onQuotaHit: () => {
-              hfFluxDevCooldownUntil = Date.now() + 90000;
-              serverZeroGpuImageBlockedUntil = Date.now() + 90000;
-            },
-          });
-        }
-
-        // 3. FLUX.1-merged (L40S)
-        if (!result && serverQuotaHits === 0) {
-          const l40s = await callFluxMergedL40S(finalPrompt, width, height, fallbackPath);
-          if (l40s) {
-            result = { dataUrl: l40s.dataUrl, mimeType: l40s.mimeType, engine: l40s.engine };
-          }
-        }
-
-        // 4. Stability AI SD 3.5 Large
-        if (!result && serverQuotaHits === 0 && Date.now() >= hfSd35CooldownUntil) {
-          result = await callHfGradioSpace({
-            spaceUrl: "https://stabilityai-stable-diffusion-3-5-large.hf.space",
-            endpoint: "infer",
-            data: [finalPrompt, "blurry, deformed, watermark, text", 0, true, width, height, 4.5, 28],
-            engineName: "Stable Diffusion 3.5 Large (Open-Source)",
-            timeoutMs: 14000,
-            onQuotaHit: () => {
-              hfSd35CooldownUntil = Date.now() + 90000;
-              serverZeroGpuImageBlockedUntil = Date.now() + 90000;
-            },
-          });
-        }
-
-        // 5. Qwen-Image
-        if (!result && serverQuotaHits === 0 && Date.now() >= hfQwenImageCooldownUntil) {
-          result = await callHfGradioSpace({
-            spaceUrl: "https://qwen-qwen-image.hf.space",
-            endpoint: "infer",
-            data: [finalPrompt, 0, true, mapQwenAspectRatio(aspectRatio), 4, 28, true],
-            engineName: "Qwen-Image (Open-Source Flagship)",
-            timeoutMs: 14000,
-            onQuotaHit: () => {
-              hfQwenImageCooldownUntil = Date.now() + 90000;
-              serverZeroGpuImageBlockedUntil = Date.now() + 90000;
-            },
-          });
-        }
-
-        // 6. Qwen-Image-2.1 (/generate 5 args)
-        if (!result && serverQuotaHits === 0 && Date.now() >= hfQwen21CooldownUntil) {
-          result = await callHfGradioSpace({
-            spaceUrl: "https://linoyts-qwen-image-2-1-realtime.hf.space",
-            endpoint: "generate",
-            data: [finalPrompt, [], 0, 1024, "Auto"],
-            engineName: "Qwen-Image-2.1 (Open-Source)",
-            timeoutMs: 13000,
-            onQuotaHit: () => {
-              hfQwen21CooldownUntil = Date.now() + 90000;
-              serverZeroGpuImageBlockedUntil = Date.now() + 90000;
-            },
-          });
-        }
-
-        // 7. FLUX.1-Krea-dev
-        if (!result && serverQuotaHits === 0 && Date.now() >= hfKreaCooldownUntil) {
-          result = await callHfGradioSpace({
-            spaceUrl: "https://mcp-tools-flux-1-krea-dev.hf.space",
-            endpoint: "infer",
-            data: [finalPrompt, 0, true, width, height, 4.5, 24],
-            engineName: "FLUX.1-Krea-dev (Open-Source)",
-            timeoutMs: 12000,
-            onQuotaHit: () => {
-              hfKreaCooldownUntil = Date.now() + 90000;
-            },
-          });
-        }
-
-        // 8. Z-Image-Turbo
-        if (!result && serverQuotaHits === 0 && Date.now() >= hfZImageCooldownUntil) {
-          result = await callHfGradioSpace({
-            spaceUrl: "https://tongyi-mai-z-image-turbo.hf.space",
-            endpoint: "generate",
-            data: [finalPrompt, mapZImageResolution(aspectRatio), 42, 8, 3, true, []],
-            engineName: "Z-Image-Turbo (Open-Source)",
-            timeoutMs: 12000,
-            onQuotaHit: () => {
-              hfZImageCooldownUntil = Date.now() + 90000;
-            },
-          });
-        }
-
-        // 9. FLUX.1-schnell
-        if (!result && serverQuotaHits === 0 && Date.now() >= hfFluxCooldownUntil) {
-          result = await callHfGradioSpace({
-            spaceUrl: "https://black-forest-labs-flux-1-schnell.hf.space",
-            endpoint: "infer",
-            data: [finalPrompt, 0, true, width, height, 4],
-            engineName: "FLUX.1-schnell (Open-Source)",
-            timeoutMs: 12000,
-            onQuotaHit: () => {
-              hfFluxCooldownUntil = Date.now() + 90000;
-            },
-          });
-        }
-      }
-
-      // 10. Verified Pollinations FLUX (HTTP 200 lifetime-free — NEVER use 402 sana/turbo!)
-      if (!result) {
-        result = await callServerPollinationsCropped(
-          finalPrompt,
-          width,
-          height,
-          ["flux"],
-          fallbackPath
-        );
-      }
-
-      // 11. AI Horde Flagship SDXL / Fast Photorealistic Tier (strictly <=5.0 free kudos cap!)
-      if (!result) {
-        result = await callAiHordeImage(finalPrompt, width, height, fallbackPath, 22000);
-      }
-
-      if (result) {
-        gotWatermarkFreeRaster = true;
-      }
-    }
-
-    const svgPrompt = `Create a rich, detailed, recognizable SVG illustration (viewBox="0 0 ${width} ${height}") depicting: ${finalPrompt}.
-Requirements:
-- Compose a full multi-layered scene: atmospheric background gradient, midground scenery/elements, and a detailed, recognizable foreground subject with shading, highlights, and depth.
-- Use <defs> linearGradient/radialGradient, crisp layered <path>, <ellipse>, <polygon>, and <circle> shapes.
-- Do NOT include any text captions, labels, or watermarks.
-- Output ONLY valid raw <svg>...</svg> markup with no markdown fences.`;
-
-    if (!result && ai) {
-      for (const modelName of ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
-        try {
-          const genPromise = ai.models.generateContent({
-            model: modelName,
-            contents: svgPrompt,
-          });
-          const timeoutPromise = new Promise<null>((resolve) =>
-            setTimeout(() => resolve(null), 11000)
-          );
-          const svgResp = await Promise.race([genPromise, timeoutPromise]);
-          const rawSvg = svgResp?.text?.trim() || "";
-          const svgMatch = rawSvg.match(/<svg[\s\S]*<\/svg>/i);
-          if (svgMatch) {
-            const b64 = Buffer.from(svgMatch[0], "utf8").toString("base64");
-            result = {
-              dataUrl: `data:image/svg+xml;base64,${b64}`,
-              mimeType: "image/svg+xml",
-              engine: `${modelName === "gemini-4-hydrogen" ? "Gemini 4 Hydrogen" : "Gemini 3.1 Flash Lite"} Vector Studio`,
-            };
-            break;
-          }
-          fallbackPath.push(`${modelName} SVG returned empty`);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "error";
-          fallbackPath.push(`${modelName} SVG failed (${msg})`);
-        }
-      }
-    }
-
-    if (!result) {
-      try {
-        const llmSvg = await callPollinationsTextFallback(
-          [{ role: "user", content: svgPrompt }],
-          "You are an expert SVG vector illustrator. Output only valid raw <svg>...</svg> markup.",
-          9000
-        );
-        const svgMatch = llmSvg.match(/<svg[\s\S]*<\/svg>/i);
-        if (svgMatch) {
-          const b64 = Buffer.from(svgMatch[0], "utf8").toString("base64");
-          result = {
-            dataUrl: `data:image/svg+xml;base64,${b64}`,
-            mimeType: "image/svg+xml",
-            engine: "Vector Studio",
-          };
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "error";
-        fallbackPath.push(`LLM SVG fallback failed (${msg})`);
-      }
-    }
-
-    if (!result) {
-      const svgMarkup = buildProceduralSvgFallback(rawPrompt, width, height);
-      const b64 = Buffer.from(svgMarkup, "utf8").toString("base64");
-      result = {
-        dataUrl: `data:image/svg+xml;base64,${b64}`,
-        mimeType: "image/svg+xml",
-        engine: "Procedural Vector Art",
-      };
-    }
-
-    res.json({
-      id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      prompt: rawPrompt,
-      enhancedPrompt: finalPrompt !== rawPrompt ? finalPrompt : undefined,
-      aspectRatio,
-      style,
-      dataUrl: result.dataUrl,
-      mimeType: result.mimeType,
-      engine: result.engine,
-      fallbackPath,
-      clientHfFallback:
-        style !== "vector" && !gotWatermarkFreeRaster
-          ? { prompt: finalPrompt, width, height, aspectRatio }
-          : undefined,
-      createdAt: Date.now(),
-    });
-  });
-
-  // Dedicated server-side raster frame endpoint (Best-first verified sources -> backups)
-  app.post("/api/raster-frame", async (req, res) => {
-    const body = req.body as {
-      prompt?: string;
-      width?: number;
-      height?: number;
-      model?: string;
-    };
-    const prompt = (body?.prompt || "").trim();
-    if (!prompt) {
-      res.status(400).json({ error: "Missing prompt" });
-      return;
-    }
-    const width = Math.min(1280, Math.max(512, Number(body?.width || 1024)));
-    const height = Math.min(1280, Math.max(512, Number(body?.height || 576)));
-
-    if (Date.now() >= serverZeroGpuImageBlockedUntil) {
-      const l40s = await callFluxMergedL40S(prompt, width, height);
-      if (l40s) {
-        res.json({ dataUrl: l40s.dataUrl, mimeType: l40s.mimeType, engine: l40s.engine });
-        return;
-      }
-    }
-
-    // Best verified free server raster: Pollinations FLUX first (HTTP 200), then AI Horde (<=5 kudos)
-    const cropped = await callServerPollinationsCropped(prompt, width, height, ["flux"]);
-    if (cropped) {
-      res.json(cropped);
-      return;
-    }
-
-    const hordeRes = await callAiHordeImage(prompt, width, height, undefined, 18000);
-    if (hordeRes) {
-      res.json(hordeRes);
-      return;
-    }
-
-    if (Date.now() >= serverZeroGpuImageBlockedUntil) {
-      const sanaSp = await callSanaSprintServer(prompt, width, height);
-      if (sanaSp) {
-        res.json({ dataUrl: sanaSp.dataUrl, mimeType: sanaSp.mimeType, engine: sanaSp.engine });
-        return;
-      }
-    }
-
-    res.json({ dataUrl: "", mimeType: "", unavailable: true });
-  });
-
-  // Cooldown tracking for neural HF video spaces on server IP
-  let hfLtx25CooldownUntil = 0;
-  let hfUpsamplerLtx25CooldownUntil = 0;
-  let hfLtx23CooldownUntil = 0;
-  let hfLtx2TurboCooldownUntil = 0;
-  let hfLtxDistilledCooldownUntil = 0;
-  let hfCogVideoX2BCooldownUntil = 0;
-  let hfWan22FasterCooldownUntil = 0;
-  let hfWan21FastCooldownUntil = 0;
-  let hfAnimateDiffCooldownUntil = 0;
-  let hfHunyuanCooldownUntil = 0;
-  let hfCogVideoXCooldownUntil = 0;
-  let hfPrithivWan22CooldownUntil = 0;
-  let hfCbensimonWan22CooldownUntil = 0;
-  let hfR3gmWan22CooldownUntil = 0;
-  let hfMcpWan22FlfCooldownUntil = 0;
-
-  function parseVideoDuration(raw: string): {
-    visualPrompt: string;
-    durationSec: number;
-    requestedDurationSec?: number;
-    durationNotice?: string;
-  } {
-    let requested: number | undefined;
-    let cleaned = raw;
-
-    const hourMatch = raw.match(/\b(\d+(?:\.\d+)?)\s*(?:hr|hrs|hour|hours)\b/i);
-    const minMatch = raw.match(/\b(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)\b/i);
-    const secMatch = raw.match(
-      /\b(\d+(?:\.\d+)?)\s*(?:-?\s*)(?:s|sec|secs|second|seconds)\b/i
-    );
-
-    if (hourMatch) {
-      requested = Math.round(parseFloat(hourMatch[1]) * 3600);
-      cleaned = cleaned.replace(hourMatch[0], " ");
-    } else if (minMatch) {
-      requested = Math.round(parseFloat(minMatch[1]) * 60);
-      cleaned = cleaned.replace(minMatch[0], " ");
-    } else if (secMatch) {
-      requested = Math.round(parseFloat(secMatch[1]));
-      cleaned = cleaned.replace(secMatch[0], " ");
-    }
-
-    cleaned = cleaned
-      .replace(/\b(?:for|about|around|lasting|long|length|duration)\s*$/i, "")
-      .replace(/\s{2,}/g, " ")
-      .trim();
-
-    if (!cleaned) cleaned = raw.trim();
-
-    if (typeof requested === "number" && Number.isFinite(requested) && requested > 0) {
-      if (requested > 15) {
-        return {
-          visualPrompt: cleaned,
-          durationSec: 15,
-          requestedDurationSec: requested,
-          durationNotice: `The maximum video length that can be made in one attempt is 15 seconds (you requested ${requested}s). Generated a 15-second clip instead.`,
-        };
-      }
-      return {
-        visualPrompt: cleaned,
-        durationSec: Math.max(2, Math.min(15, requested)),
-        requestedDurationSec: requested,
-      };
-    }
-
-    return {
-      visualPrompt: cleaned,
-      durationSec: 15,
-    };
-  }
-
-  function deriveMotionScript(prompt: string, durationSec: number) {
-    const lower = prompt.toLowerCase();
-    let atmosphere: "sparkles" | "rain" | "snow" | "embers" | "stars" | "bokeh" | "none" = "none";
-    let moodColors: [string, string, string] = ["#090D16", "#1E3A8A", "#3B82F6"];
-    let camera: "zoom-in" | "zoom-out" | "pan-left" | "pan-right" | "orbit" = "zoom-in";
-
-    if (/snow|winter|ice|blizzard|frost|arctic/.test(lower)) {
-      atmosphere = "snow";
-      moodColors = ["#082F49", "#0369A1", "#BAE6FD"];
-    } else if (/rain|storm|cyberpunk|neon|street|tokyo/.test(lower)) {
-      atmosphere = "rain";
-      moodColors = ["#090D16", "#312E81", "#38BDF8"];
-    } else if (/fire|flame|volcano|lava|dragon|ember|inferno/.test(lower)) {
-      atmosphere = "embers";
-      moodColors = ["#1A0B1C", "#9A3412", "#FB923C"];
-    } else if (/space|galaxy|star|moon|planet|cosmos|night|nebula/.test(lower)) {
-      atmosphere = "stars";
-      moodColors = ["#05070E", "#1E1B4B", "#6366F1"];
-    } else if (/city|portrait|cafe|golden|sunset|warm|bokeh/.test(lower)) {
-      atmosphere = "bokeh";
-      moodColors = ["#18181B", "#713F12", "#F59E0B"];
-    }
-
-    if (/pan|chase|run|fly|flying|drive|racing|ocean|horizon/.test(lower)) {
-      camera = "pan-right";
-    } else if (/reveal|pull back|wide|mountain|landscape/.test(lower)) {
-      camera = "zoom-out";
-    } else if (/orbit|spin|3d|planet|circle/.test(lower)) {
-      camera = "orbit";
-    }
-
-    return {
-      camera,
-      atmosphere,
-      moodColors,
-      durationSec,
-    };
-  }
-
-  function extractGradioVideoUrl(parsed: unknown, spaceUrl?: string): string | null {
-    const queue: unknown[] = [parsed];
-    while (queue.length > 0) {
-      const cur = queue.shift();
-      if (!cur || typeof cur !== "object") continue;
-      if (Array.isArray(cur)) {
-        queue.push(...cur);
-        continue;
-      }
-      const obj = cur as Record<string, unknown>;
-      if (typeof obj.url === "string" && /\.(mp4|webm|mov|gif)(\?|$)/i.test(obj.url)) {
-        return obj.url;
-      }
-      if (typeof obj.path === "string" && spaceUrl && /\.(mp4|webm|mov|gif)(\?|$)/i.test(obj.path)) {
-        return `${spaceUrl}/gradio_api/file=${obj.path}`;
-      }
-      if (obj.video && typeof obj.video === "object") {
-        const vidObj = obj.video as Record<string, unknown>;
-        if (typeof vidObj.url === "string") return vidObj.url;
-        if (typeof vidObj.path === "string" && spaceUrl) return `${spaceUrl}/gradio_api/file=${vidObj.path}`;
-      }
-      if (typeof obj.url === "string" && /\/file=/.test(obj.url)) {
-        return obj.url;
-      }
-    }
-    return null;
-  }
-
-  // 100% Free Multi-Tier Real Video Generation Endpoint (Neural Open-Source T2V/I2V + Lifetime-Free AI Cinema Motion Engine)
-  app.post("/api/video", async (req, res) => {
-    const body = req.body as {
-      prompt?: string;
-      durationSec?: number;
-      aspectRatio?: string;
-    };
-    const rawPrompt = (body?.prompt || "").trim();
-
-    if (!rawPrompt) {
-      res.status(400).json({ error: "Please provide a video description." });
-      return;
-    }
-
-    const parsedDur = parseVideoDuration(rawPrompt);
-    let durationSec = parsedDur.durationSec;
-    let requestedDurationSec = parsedDur.requestedDurationSec;
-    let durationNotice = parsedDur.durationNotice;
-
-    if (
-      typeof body?.durationSec === "number" &&
-      Number.isFinite(body.durationSec) &&
-      body.durationSec > 0 &&
-      !parsedDur.requestedDurationSec
-    ) {
-      const reqS = Math.round(body.durationSec);
-      requestedDurationSec = reqS;
-      if (reqS > 15) {
-        durationSec = 15;
-        durationNotice = `The maximum video length that can be made in one attempt is 15 seconds (you requested ${reqS}s). Generated a 15-second clip instead.`;
-      } else {
-        durationSec = Math.max(2, Math.min(15, reqS));
-      }
-    }
-
-    const ratioHint =
-      body?.aspectRatio ||
-      (/\b(?:9:16|vertical|portrait|reels|tiktok|shorts)\b/i.test(rawPrompt)
-        ? "9:16"
-        : /\b(?:1:1|square)\b/i.test(rawPrompt)
-          ? "1:1"
-          : "16:9");
-    const { aspectRatio, width, height } = getVideoDimensions(ratioHint);
-    const visualPrompt = parsedDur.visualPrompt;
-
-    let finalPrompt = `${visualPrompt}, smooth cinematic camera movement, rich volumetric lighting, fluid motion`;
-    const fallbackPath: string[] = [];
-
-    const callHfVideoSpace = async (options: {
-      spaceUrl: string;
-      endpoint: string;
-      data: unknown[];
-      engineName: string;
-      timeoutMs: number;
-      onQuotaHit: () => void;
-      signal?: AbortSignal;
-    }): Promise<{ dataUrl: string; mimeType: string; engine: string } | null> => {
-      const controller = new AbortController();
-      const onParentAbort = () => controller.abort();
-      options.signal?.addEventListener("abort", onParentAbort, { once: true });
-      const timer = setTimeout(() => controller.abort(), options.timeoutMs);
-      try {
-        const postRes = await fetch(
-          `${options.spaceUrl}/gradio_api/call/${options.endpoint}`,
-          {
-            method: "POST",
-            headers: getHfHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ data: options.data }),
-            signal: controller.signal,
-          }
-        );
-        if (!postRes.ok) {
-          if (postRes.status === 429) options.onQuotaHit();
-          fallbackPath.push(`${options.engineName} POST HTTP ${postRes.status}`);
-          return null;
-        }
-        const postJson = (await postRes.json()) as { event_id?: string };
-        if (!postJson.event_id) {
-          fallbackPath.push(`${options.engineName} missing event_id`);
-          return null;
-        }
-
-        const sseRes = await fetch(
-          `${options.spaceUrl}/gradio_api/call/${options.endpoint}/${postJson.event_id}`,
-          { headers: getHfHeaders(), signal: controller.signal }
-        );
-        if (!sseRes.ok) {
-          fallbackPath.push(`${options.engineName} SSE HTTP ${sseRes.status}`);
-          return null;
-        }
-        const sseText = await sseRes.text();
-        if (/event:\s*error/i.test(sseText)) {
-          if (/quota|exceeded|429|limit/i.test(sseText)) {
-            options.onQuotaHit();
-            fallbackPath.push(`${options.engineName} ZeroGPU quota`);
-          } else {
-            fallbackPath.push(`${options.engineName} error: ${sseText.slice(0, 120)}`);
-          }
-          return null;
-        }
-
-        const completeMatch = sseText.match(
-          /event:\s*complete[\r\n]+data:\s*(.+)/
-        );
-        if (!completeMatch) {
-          fallbackPath.push(`${options.engineName} incomplete stream`);
-          return null;
-        }
-        const parsed = JSON.parse(completeMatch[1]) as unknown;
-        const fileUrl = extractGradioVideoUrl(parsed, options.spaceUrl);
-        if (!fileUrl) {
-          fallbackPath.push(`${options.engineName} no video URL`);
-          return null;
-        }
-
-        const vidRes = await fetch(fileUrl, {
-          headers: getHfHeaders(),
-          signal: controller.signal,
-        });
-        if (!vidRes.ok) {
-          fallbackPath.push(`${options.engineName} file HTTP ${vidRes.status}`);
-          return null;
-        }
-        const contentType = (vidRes.headers.get("content-type") || "video/mp4").split(";")[0];
-        const buf = Buffer.from(await vidRes.arrayBuffer());
-        if (buf.length < 4000) {
-          fallbackPath.push(`${options.engineName} tiny payload`);
-          return null;
-        }
-        return {
-          dataUrl: `data:${contentType};base64,${buf.toString("base64")}`,
-          mimeType: contentType,
-          engine: options.engineName,
-        };
-      } catch (err) {
-        if (!options.signal?.aborted) {
-          const msg = err instanceof Error ? err.message : "timeout";
-          fallbackPath.push(`${options.engineName} failed (${msg})`);
-        }
-        return null;
-      } finally {
-        clearTimeout(timer);
-        options.signal?.removeEventListener("abort", onParentAbort);
-      }
-    };
-
-    const uploadDataUrlToGradio = async (
-      spaceUrl: string,
-      dataUrl: string,
-      signal?: AbortSignal
-    ): Promise<{ path: string; meta: { _type: "gradio.FileData" } } | null> => {
-      try {
-        const m = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-        if (!m) return null;
-        const mime = m[1] || "image/jpeg";
-        const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
-        const bytes = Buffer.from(m[2], "base64");
-        const fd = new FormData();
-        fd.append("files", new Blob([bytes], { type: mime }), `frame.${ext}`);
-        const upRes = await fetch(`${spaceUrl}/gradio_api/upload`, {
-          method: "POST",
-          headers: getHfHeaders(),
-          body: fd,
-          signal: signal || AbortSignal.timeout(7000),
-        });
-        if (!upRes.ok) return null;
-        const arr = (await upRes.json()) as string[];
-        if (!Array.isArray(arr) || typeof arr[0] !== "string" || !arr[0]) return null;
-        return { path: arr[0], meta: { _type: "gradio.FileData" } };
-      } catch {
-        return null;
-      }
-    };
-
-    let videoResult: { dataUrl: string; mimeType: string; engine: string } | null = null;
-    const nowMs = Date.now();
-    const targetFrames = Math.min(85, Math.max(33, Math.round(durationSec * 12)));
-    const vidH = aspectRatio === "9:16" ? 896 : aspectRatio === "1:1" ? 640 : 512;
-    const vidW = aspectRatio === "9:16" ? 512 : aspectRatio === "1:1" ? 640 : 896;
-
-    const t2vTierPool = [
-      {
-        ready: nowMs >= hfLtx25CooldownUntil,
-        spaceUrl: "https://lightricks-ltx-2-5.hf.space",
-        endpoint: "run",
-        data: [
-          finalPrompt,
-          null,
-          vidH,
-          vidW,
-          Math.min(5, durationSec),
-          42,
-          "conv",
-          false,
-          true,
-          true,
-        ],
-        engineName: "Lightricks LTX-2.5 (Open-Source T2V)",
-        onQuotaHit: () => {
-          hfLtx25CooldownUntil = Date.now() + 90000;
-        },
-      },
-      {
-        ready: nowMs >= hfUpsamplerLtx25CooldownUntil,
-        spaceUrl: "https://upsampler-ltx-2-5.hf.space",
-        endpoint: "generate_video",
-        data: [
-          finalPrompt,
-          null,
-          vidH,
-          vidW,
-          Math.min(5, durationSec),
-          42,
-          "conv",
-          false,
-          true,
-          true,
-        ],
-        engineName: "LTX-2.5 Upsampler (Open-Source T2V)",
-        onQuotaHit: () => {
-          hfUpsamplerLtx25CooldownUntil = Date.now() + 90000;
-        },
-      },
-      {
-        ready: nowMs >= hfLtx23CooldownUntil,
-        spaceUrl: "https://lightricks-ltx-2-3.hf.space",
-        endpoint: "generate_video",
-        data: [
-          null,
-          finalPrompt,
-          Math.min(8, Math.max(2, durationSec)),
-          false,
-          10,
-          true,
-          vidH,
-          vidW,
-        ],
-        engineName: "Lightricks LTX-2.3 (Open-Source T2V)",
-        onQuotaHit: () => {
-          hfLtx23CooldownUntil = Date.now() + 90000;
-        },
-      },
-      {
-        ready: nowMs >= hfWan21FastCooldownUntil,
-        spaceUrl: "https://multimodalart-wan2-1-fast.hf.space",
-        endpoint: "generate_video",
-        data: [
-          null,
-          finalPrompt,
-          vidH,
-          vidW,
-          "blurry, static, distorted",
-          Math.min(4, durationSec),
-          1,
-          4,
-          42,
-          true,
-        ],
-        engineName: "Wan 2.1 Fast (Open-Source T2V)",
-        onQuotaHit: () => {
-          hfWan21FastCooldownUntil = Date.now() + 90000;
-        },
-      },
-      {
-        ready: nowMs >= hfHunyuanCooldownUntil,
-        spaceUrl: "https://multimodalart-hunyuan-video-1-5.hf.space",
-        endpoint: "generate",
-        data: [null, finalPrompt, targetFrames, 6, 5, -1, 1, true],
-        engineName: "Hunyuan-Video-1.5 (Open-Source T2V)",
-        onQuotaHit: () => {
-          hfHunyuanCooldownUntil = Date.now() + 90000;
-        },
-      },
-      {
-        ready: nowMs >= hfLtxDistilledCooldownUntil,
-        spaceUrl: "https://lightricks-ltx-video-distilled.hf.space",
-        endpoint: "text_to_video",
-        data: [
-          finalPrompt,
-          "worst quality, inconsistent motion, blurry, jittery, distorted",
-          null,
-          null,
-          vidH,
-          vidW,
-          "text-to-video",
-          Math.min(4, durationSec),
-          9,
-          42,
-          true,
-          1,
-          true,
-        ],
-        engineName: "Lightricks LTX-Video Distilled (Open-Source T2V)",
-        onQuotaHit: () => {
-          hfLtxDistilledCooldownUntil = Date.now() + 90000;
-        },
-      },
-      {
-        ready: nowMs >= hfCogVideoX2BCooldownUntil,
-        spaceUrl: "https://zai-org-cogvideox-2b-space.hf.space",
-        endpoint: "generate",
-        data: [finalPrompt, 30, 6],
-        engineName: "CogVideoX-2B (Open-Source T2V)",
-        onQuotaHit: () => {
-          hfCogVideoX2BCooldownUntil = Date.now() + 90000;
-        },
-      },
-      {
-        ready: nowMs >= hfCogVideoXCooldownUntil,
-        spaceUrl: "https://zai-org-cogvideox-5b-space.hf.space",
-        endpoint: "generate",
-        data: [finalPrompt, null, null, 0.8, -1, false, false],
-        engineName: "CogVideoX-5B (Open-Source T2V)",
-        onQuotaHit: () => {
-          hfCogVideoXCooldownUntil = Date.now() + 90000;
-        },
-      },
-    ];
-
-    const readyT2v =
-      Date.now() >= serverZeroGpuVideoBlockedUntil
-        ? t2vTierPool.filter((t) => t.ready)
-        : [];
-    // Fail-fast on ZeroGPU shared server IP quota: stop immediately if any space hits quota so client browser runs with its own IP
-    if (readyT2v.length > 0) {
-      for (let idx = 0; idx < readyT2v.length && !videoResult && Date.now() >= serverZeroGpuVideoBlockedUntil; idx += 2) {
-        const pair = readyT2v.slice(idx, idx + 2);
-        const pairCtrl = new AbortController();
-        const tasks = pair.map(async (tier) => {
-          const r = await callHfVideoSpace({
-            ...tier,
-            onQuotaHit: () => {
-              tier.onQuotaHit();
-              serverZeroGpuVideoBlockedUntil = Date.now() + 90000;
-              pairCtrl.abort();
-            },
-            timeoutMs: idx === 0 ? 15000 : 12000,
-            signal: pairCtrl.signal,
-          });
-          if (!r) throw new Error("tier_failed");
-          pairCtrl.abort();
-          return r;
-        });
-        try {
-          videoResult = await Promise.any(tasks);
-        } catch {
-          videoResult = null;
-        }
-      }
-    } else {
-      fallbackPath.push("Server ZeroGPU T2V cooldown active");
-    }
-
-    if (videoResult) {
-      res.json({
-        id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        prompt: rawPrompt,
-        enhancedPrompt: finalPrompt !== rawPrompt ? finalPrompt : undefined,
-        aspectRatio,
-        dataUrl: videoResult.dataUrl,
-        mimeType: videoResult.mimeType,
-        engine: videoResult.engine,
-        fallbackPath,
-        durationSec,
-        requestedDurationSec,
-        durationNotice,
-        createdAt: Date.now(),
-      });
-      return;
-    }
-
-    // Generate progressive 3-shot visual storyboard matching EXACTLY what the user asked for
-    const buildStoryboardScenes = async (): Promise<
-      Array<{
-        prompt: string;
-        camera: "zoom-in" | "zoom-out" | "pan-left" | "pan-right" | "orbit";
-      }>
-    > => {
-      const defaultScenes: Array<{
-        prompt: string;
-        camera: "zoom-in" | "zoom-out" | "pan-left" | "pan-right" | "orbit";
-      }> = [
-        {
-          prompt: `Wide establishing cinematic film still: ${visualPrompt}, rich natural lighting, photorealistic, crisp detail`,
-          camera: "zoom-in",
-        },
-        {
-          prompt: `Dynamic mid-action cinematic frame in motion: ${visualPrompt}, expressive camera tracking angle, vibrant lighting`,
-          camera: "pan-right",
-        },
-        {
-          prompt: `Dramatic close-up climax film shot: ${visualPrompt}, rim lighting, shallow depth of field`,
-          camera: "orbit",
-        },
-      ];
-      const ai = getGeminiClient();
-      if (!ai) return defaultScenes;
-      try {
-        const sbPrompt = `Break this video request into 3 sequential visual film frames (wide opening -> mid-action -> dramatic climax) showing the EXACT subject, action, and setting requested: "${visualPrompt}".
-Output strictly 3 concise lines (25-40 words each, photorealistic movie-still description only, NO quotes, NO labels like "Shot 1:"):
-===SHOT_1===
-opening wide frame description
-===SHOT_2===
-mid-action motion frame description
-===SHOT_3===
-dramatic close-up climax frame description`;
-        const genP = ai.models.generateContent({
-          model: "gemini-3.1-flash-lite",
-          contents: sbPrompt,
-        });
-        const timeoutP = new Promise<null>((r) => setTimeout(() => r(null), 4500));
-        const sbResp = await Promise.race([genP, timeoutP]);
-        const txt = sbResp?.text || "";
-        const s1 = txt.match(/===SHOT_1===([\s\S]*?)===SHOT_2===/i)?.[1]?.trim();
-        const s2 = txt.match(/===SHOT_2===([\s\S]*?)===SHOT_3===/i)?.[1]?.trim();
-        const s3 = txt.match(/===SHOT_3===([\s\S]*)$/i)?.[1]?.trim();
-        if (s1 && s2 && s3) {
-          return [
-            { prompt: s1.slice(0, 320), camera: "zoom-in" },
-            { prompt: s2.slice(0, 320), camera: "pan-right" },
-            { prompt: s3.slice(0, 320), camera: "orbit" },
-          ];
-        }
-      } catch {
-        // use default scenes
-      }
-      return defaultScenes;
-    };
-
-    const storyboardScenes = await buildStoryboardScenes();
-
-    // Acquire MULTIPLE distinct real open-source AI diffusion keyframes (Pollinations FLUX + AI Horde <=5 kudos batch)
-    const [shot1Img, hordeBatch] = await Promise.all([
-      callServerPollinationsCropped(
-        storyboardScenes[0].prompt,
-        width,
-        height,
-        ["flux"],
-        fallbackPath
-      ),
-      callAiHordeImageBatch(
-        storyboardScenes[1].prompt,
-        width,
-        height,
-        3,
-        fallbackPath,
-        18000,
-        "backup"
-      ),
-    ]);
-
-    const posterDataUrl =
-      shot1Img?.dataUrl ||
-      hordeBatch[0]?.dataUrl ||
-      "";
-    const posterMime =
-      shot1Img?.mimeType ||
-      hordeBatch[0]?.mimeType ||
-      "image/jpeg";
-    const remoteRefUrl = shot1Img?.remoteUrl;
-
-    // Server-side Image-to-Video attempt only if ZeroGPU quota isn't blocked on server IP
-    if ((posterDataUrl || remoteRefUrl) && !videoResult && Date.now() >= serverZeroGpuVideoBlockedUntil) {
-      const endFrameDataUrl = hordeBatch[0]?.dataUrl || shot1Img?.dataUrl || "";
-      const posterB64Only = posterDataUrl.replace(/^data:[^;]+;base64,/, "");
-      const i2vSpecs = [
-        {
-          ready: Date.now() >= hfMcpWan22FlfCooldownUntil,
-          spaceUrl: "https://multimodalart-wan-2-2-first-last-frame.hf.space",
-          endpoint: "generate_video",
-          engineName: "Wan 2.2 First-Last-Frame I2V (Open-Source Flagship)",
-          needsEnd: true,
-          buildData: (f: unknown, f2?: unknown) => [f, f2 || null, finalPrompt, "static, blurry, distorted", 2.5, 6, 1, 1, 42, true],
-          onQuotaHit: () => { hfMcpWan22FlfCooldownUntil = Date.now() + 90000; serverZeroGpuVideoBlockedUntil = Date.now() + 90000; },
-        },
-        {
-          ready: Date.now() >= hfLtx23CooldownUntil,
-          spaceUrl: "https://linoyts-ltx-2-3-first-last-frame.hf.space",
-          endpoint: "generate_video",
-          engineName: "LTX-2.3 First-Last-Frame I2V (Open-Source Flagship)",
-          needsEnd: true,
-          buildData: (f: unknown, f2?: unknown) => [f, f2 || null, null, finalPrompt, 3, true, 10, true, vidH, vidW],
-          onQuotaHit: () => { hfLtx23CooldownUntil = Date.now() + 90000; serverZeroGpuVideoBlockedUntil = Date.now() + 90000; },
-        },
-        {
-          ready: Date.now() >= hfPrithivWan22CooldownUntil,
-          spaceUrl: "https://prashant-ai-ml-wan-2-2-pro-superb.hf.space",
-          endpoint: "generate_video",
-          engineName: "Wan 2.2 Pro Superb I2V (Open-Source)",
-          needsEnd: true,
-          buildData: (f: unknown, f2?: unknown) => [f, f2 || null, finalPrompt, 6, "static, blurry, distorted, watermark", 3.5, 1, 1, 42, true, 6, "UniPCMultistep", 3, "16", true, true],
-          onQuotaHit: () => { hfPrithivWan22CooldownUntil = Date.now() + 90000; serverZeroGpuVideoBlockedUntil = Date.now() + 90000; },
-        },
-        {
-          ready: Date.now() >= hfWan22FasterCooldownUntil,
-          spaceUrl: "https://zerogpu-aoti-wan2-2-fp8da-aoti-faster.hf.space",
-          endpoint: "generate_video",
-          engineName: "Wan 2.2 Faster AOTI I2V (Open-Source)",
-          buildData: (f: unknown) => [f, finalPrompt, 4, "blurry, static, distorted", Math.min(3.5, durationSec), 1, 1, 42, true],
-          onQuotaHit: () => { hfWan22FasterCooldownUntil = Date.now() + 90000; serverZeroGpuVideoBlockedUntil = Date.now() + 90000; },
-        },
-        {
-          ready: Boolean(posterB64Only) && Date.now() >= hfPrithivWan22CooldownUntil,
-          spaceUrl: "https://prithivmlmods-wan2-2-fast.hf.space",
-          endpoint: "generate_video",
-          engineName: "PrithivML Wan 2.2 Fast I2V (Open-Source)",
-          directB64: true,
-          buildData: () => [posterB64Only, finalPrompt, 6, "static, blurry, distorted", 3.5, 1, 1, 42, true],
-          onQuotaHit: () => { hfPrithivWan22CooldownUntil = Date.now() + 90000; serverZeroGpuVideoBlockedUntil = Date.now() + 90000; },
-        },
-      ].filter((c) => c.ready);
-
-      for (let i = 0; i < i2vSpecs.length && Date.now() >= serverZeroGpuVideoBlockedUntil; i += 2) {
-        const pair = i2vSpecs.slice(i, i + 2);
-        const pairCtrl = new AbortController();
-        const tasks = pair.map(async (c) => {
-          let fileObj: unknown = null;
-          let endObj: unknown = null;
-          if (!c.directB64) {
-            const uploaded = posterDataUrl
-              ? await uploadDataUrlToGradio(c.spaceUrl, posterDataUrl, pairCtrl.signal)
-              : null;
-            fileObj =
-              uploaded ||
-              (remoteRefUrl ? { url: remoteRefUrl, meta: { _type: "gradio.FileData" } } : null);
-            if (!fileObj) throw new Error("no_ref_frame");
-            if (c.needsEnd && endFrameDataUrl) {
-              endObj = await uploadDataUrlToGradio(c.spaceUrl, endFrameDataUrl, pairCtrl.signal);
-            }
-          }
-          const r = await callHfVideoSpace({
-            spaceUrl: c.spaceUrl,
-            endpoint: c.endpoint,
-            data: c.buildData(fileObj, endObj),
-            engineName: c.engineName,
-            timeoutMs: 14000,
-            onQuotaHit: () => {
-              c.onQuotaHit();
-              pairCtrl.abort();
-            },
-            signal: pairCtrl.signal,
-          });
-          if (!r) throw new Error("i2v_failed");
-          pairCtrl.abort();
-          return r;
-        });
-        try {
-          const i2vWinner = await Promise.any(tasks);
-          res.json({
-            id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            prompt: rawPrompt,
-            enhancedPrompt: finalPrompt !== rawPrompt ? finalPrompt : undefined,
-            aspectRatio,
-            dataUrl: i2vWinner.dataUrl,
-            mimeType: i2vWinner.mimeType,
-            engine: i2vWinner.engine,
-            fallbackPath,
-            durationSec,
-            requestedDurationSec,
-            durationNotice,
-            createdAt: Date.now(),
-          });
-          return;
-        } catch {
-          // proceed cleanly
-        }
-      }
-    }
-
-    const realFramePool = [
-      shot1Img?.dataUrl,
-      ...hordeBatch.map((h) => h.dataUrl),
-    ].filter((u): u is string => Boolean(u));
-
-    const enrichedScenes = [
-      {
-        prompt: storyboardScenes[0].prompt,
-        camera: storyboardScenes[0].camera,
-        posterDataUrl: realFramePool[0] || undefined,
-      },
-      {
-        prompt: storyboardScenes[1].prompt,
-        camera: storyboardScenes[1].camera,
-        posterDataUrl: realFramePool[1] || realFramePool[0] || undefined,
-      },
-      {
-        prompt: storyboardScenes[2].prompt,
-        camera: storyboardScenes[2].camera,
-        posterDataUrl: realFramePool[2] || realFramePool[1] || undefined,
-      },
-    ];
-
-    res.json({
-      id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      prompt: rawPrompt,
-      enhancedPrompt: finalPrompt !== rawPrompt ? finalPrompt : undefined,
-      aspectRatio,
-      dataUrl: posterDataUrl,
-      posterDataUrl: posterDataUrl || undefined,
-      mimeType: posterMime,
-      engine: "Kestrel Open-Source Diffusion Cinema Engine",
-      fallbackPath,
-      durationSec,
-      requestedDurationSec,
-      durationNotice,
-      clientHfVideoFallback: {
-        prompt: finalPrompt,
-        durationSec,
-        aspectRatio,
-        posterDataUrl: posterDataUrl || undefined,
-        posterRemoteUrl: remoteRefUrl,
-        scenes: enrichedScenes,
-      },
-      motionScript: deriveMotionScript(visualPrompt, durationSec),
-      createdAt: Date.now(),
-    });
-  });
 
   // Persistent Sandbox Auto-Module Installer & Cache (downloads missing npm packages automatically on demand)
   const KESTREL_NPM_CACHE_DIR = path.join(os.tmpdir(), "kestrel_npm_cache");
@@ -2912,6 +1865,7 @@ dramatic close-up climax frame description`;
             "--no-save",
             "--no-audit",
             "--no-fund",
+            "--legacy-peer-deps",
             "--prefer-offline",
             "--prefix",
             KESTREL_NPM_CACHE_DIR,
@@ -2938,6 +1892,7 @@ dramatic close-up climax frame description`;
                 "--no-save",
                 "--no-audit",
                 "--no-fund",
+                "--legacy-peer-deps",
                 "--prefix",
                 KESTREL_NPM_CACHE_DIR,
                 pkg,
@@ -2974,144 +1929,58 @@ dramatic close-up climax frame description`;
     return Array.from(specs);
   }
 
-  // In-App Multi-Language Sandboxed Code Execution Endpoint (Python 3, Node/JS, TypeScript, Bash, C, C++)
+  function normalizeJavaSourceForSandbox(source: string): string {
+    if (!/\bpublic\s+class\s+/m.test(source)) return source;
+    if (/\bpublic\s+class\s+Main\b/.test(source)) return source;
+    const mainMatch = source.match(/\bpublic\s+class\s+([A-Za-z_][A-Za-z0-9_]*)\b/);
+    if (!mainMatch) return source;
+    const origName = mainMatch[1];
+    if (/\bpublic\s+static\s+void\s+main\s*\(/.test(source)) {
+      return source
+        .replace(new RegExp(`\\bpublic\\s+class\\s+${origName}\\b`, "g"), "public class Main")
+        .replace(new RegExp(`\\bnew\\s+${origName}\\s*\\(`, "g"), "new Main(")
+        .replace(new RegExp(`\\b${origName}\\s*\\(`, "g"), (m, offset, str) => {
+          const before = str.slice(Math.max(0, offset - 20), offset);
+          return /\bclass\s+$/.test(before) ? m : m.replace(origName, "Main");
+        });
+    }
+    return source.replace(/\bpublic\s+class\s+/g, "class ");
+  }
+
+  // GUI-Only Online Compiler Configuration Endpoint (OneCompiler Interactive GUI IDE -> Programiz -> Trinket; zero headless CLI compilers)
   app.post("/api/execute-code", async (req, res) => {
-    const body = req.body as { language?: string; code?: string };
+    const body = req.body as {
+      language?: string;
+      code?: string;
+      relatedFiles?: Array<{ title?: string; language?: string; code?: string }>;
+    };
     const lang = (body?.language || "").toLowerCase().trim();
-    const code = (body?.code || "").toString();
+    const rawCode = (body?.code || "").toString();
+    const code = lang === "java" ? normalizeJavaSourceForSandbox(rawCode) : rawCode;
+    const relatedFiles = Array.isArray(body?.relatedFiles) ? body.relatedFiles : [];
 
     if (!code.trim()) {
       res.status(400).json({ error: "No code supplied." });
       return;
     }
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel_exec_"));
-    const t0 = Date.now();
-    const cacheModulesDir = path.join(KESTREL_NPM_CACHE_DIR, "node_modules");
-    const appModulesDir = path.join(__dirname, "node_modules");
+    const ocBundle = buildOneCompilerFilesPayload({ language: lang, code, relatedFiles });
+    const target = ocBundle.target;
 
-    const linkSandboxNodeModules = () => {
-      const targetNm = path.join(tmpDir, "node_modules");
-      if (!fs.existsSync(targetNm) && fs.existsSync(cacheModulesDir)) {
-        try {
-          fs.symlinkSync(cacheModulesDir, targetNm, "dir");
-        } catch {
-          // fallback via NODE_PATH
-        }
-      }
-    };
-
-    const runBin = async (cmd: string, args: string[], timeoutMs = 8000) => {
-      try {
-        const out = await execFileAsync(cmd, args, {
-          cwd: tmpDir,
-          timeout: timeoutMs,
-          maxBuffer: 256 * 1024,
-          env: {
-            PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
-            HOME: tmpDir,
-            LANG: "C.UTF-8",
-            NODE_PATH: [cacheModulesDir, appModulesDir].join(path.delimiter),
-          },
-        });
-        return {
-          stdout: String(out.stdout || "").slice(0, 65536),
-          stderr: String(out.stderr || "").slice(0, 32768),
-          exitCode: 0,
-        };
-      } catch (err: unknown) {
-        const e = err as { stdout?: string; stderr?: string; code?: number; message?: string; killed?: boolean };
-        return {
-          stdout: String(e.stdout || "").slice(0, 65536),
-          stderr: (String(e.stderr || "") || (e.killed ? "Execution timed out (8s limit)." : e.message || "")).slice(0, 32768),
-          exitCode: typeof e.code === "number" ? e.code : 1,
-        };
-      }
-    };
-
-    try {
-      let result: { stdout: string; stderr: string; exitCode: number };
-      let runtime = lang;
-
-      if (lang === "python" || lang === "py") {
-        runtime = "Python 3.11";
-        const file = path.join(tmpDir, "main.py");
-        fs.writeFileSync(file, code, "utf8");
-        result = await runBin("python3", [file]);
-      } else if (
-        lang === "javascript" ||
-        lang === "js" ||
-        lang === "node" ||
-        lang === "typescript" ||
-        lang === "ts"
-      ) {
-        const isTs = lang === "typescript" || lang === "ts";
-        runtime = isTs ? "TypeScript (tsx)" : "Node.js 22";
-        const specs = extractScriptImports(code);
-        if (specs.length > 0) {
-          await ensureNpmPackages(specs, true);
-        }
-        linkSandboxNodeModules();
-        const file = path.join(tmpDir, isTs ? "main.ts" : "main.mjs");
-        fs.writeFileSync(file, code, "utf8");
-        const localTsx = path.join(__dirname, "node_modules", ".bin", "tsx");
-        const runnerCmd = isTs ? (fs.existsSync(localTsx) ? localTsx : "tsx") : "node";
-        result = await runBin(runnerCmd, [file]);
-
-        // If runtime hits dynamic missing module, install & retry once automatically
-        if (result.exitCode !== 0 && result.stderr) {
-          const missMatch = result.stderr.match(
-            /(?:Cannot find package|Cannot find module)\s+['"]([^'"]+)['"]/i
-          );
-          if (missMatch?.[1]) {
-            await ensureNpmPackages([missMatch[1]], true);
-            linkSandboxNodeModules();
-            result = await runBin(runnerCmd, [file]);
-          }
-        }
-      } else if (lang === "bash" || lang === "sh" || lang === "shell" || lang === "zsh") {
-        runtime = "Bash";
-        const file = path.join(tmpDir, "script.sh");
-        fs.writeFileSync(file, code, "utf8");
-        result = await runBin("bash", [file]);
-      } else if (lang === "c") {
-        runtime = "GCC C";
-        const src = path.join(tmpDir, "main.c");
-        const bin = path.join(tmpDir, "app_c");
-        fs.writeFileSync(src, code, "utf8");
-        const compile = await runBin("gcc", [src, "-O2", "-lm", "-o", bin], 9000);
-        if (compile.exitCode !== 0) {
-          result = compile;
-        } else {
-          result = await runBin(bin, []);
-        }
-      } else if (lang === "cpp" || lang === "c++" || lang === "cc") {
-        runtime = "G++ C++17";
-        const src = path.join(tmpDir, "main.cpp");
-        const bin = path.join(tmpDir, "app_cpp");
-        fs.writeFileSync(src, code, "utf8");
-        const compile = await runBin("g++", ["-std=c++17", src, "-O2", "-lm", "-o", bin], 9000);
-        if (compile.exitCode !== 0) {
-          result = compile;
-        } else {
-          result = await runBin(bin, []);
-        }
-      } else {
-        result = { stdout: "", stderr: `Unsupported server runtime: ${lang}`, exitCode: 1 };
-      }
-
-      res.json({
-        ...result,
-        runtime,
-        durationMs: Date.now() - t0,
-      });
-    } finally {
-      try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup errors
-      }
-    }
+    res.json({
+      ok: true,
+      mode: "gui-online-compiler",
+      provider: "OneCompiler Interactive IDE",
+      runtime: `${target.label} · OneCompiler GUI`,
+      oneCompilerSlug: target.oneCompilerSlug,
+      embedUrl: `https://onecompiler.com/embed/${target.oneCompilerSlug}?listenToEvents=true&codeChangeEvent=true&theme=dark`,
+      externalUrl: `https://onecompiler.com/${target.oneCompilerSlug}`,
+      programizUrl: target.programizUrl,
+      trinketUrl: target.trinketUrl,
+      files: ocBundle.files,
+      detectedPackages: ocBundle.detectedPackages,
+      manifestKind: ocBundle.manifestKind,
+    });
   });
 
   // Shared silent code self-correction helper (used both by /api/compile-preview pre-repair and /api/auto-fix-code)
@@ -3121,19 +1990,19 @@ dramatic close-up climax frame description`;
     error: string,
     title = "Artifact"
   ): Promise<{ fixedCode: string; summary: string } | null> {
-    const fixPrompt = `Fix the mistake in this ${language} code ("${title}") so it compiles and executes cleanly in a live browser preview sandbox without any errors.
+    const fixPrompt = `Fix the mistake in this ${language} code ("${title}") so it compiles and executes cleanly in a live browser preview or GUI online compiler without any errors.
 
 REPORTED RUNTIME / SYNTAX ERROR:
 ${error.slice(0, 1000)}
 
-SANDBOX CAPABILITIES:
-- React (tsx/jsx): React 19 + hooks, TypeScript, Tailwind CSS, lucide-react icons, framer-motion / motion/react, and npm ESM packages. Must expose a default component (e.g. export default function App()). Avoid relative local file imports like ./styles.css.
-- HTML (html): Complete single-file HTML5 with complete responsive <style> CSS and inline <script> JS (never bare HTML without CSS).
-- Python (python): Runs on Python 3.11 (or Pyodide for matplotlib/numpy/pandas). Avoid interactive input() prompts; use sample values and print outputs cleanly.
-- SQL (sql): Runs in SQLite WebAssembly (valid SQLite DDL/DML/SELECT queries).
-- JS/TS (javascript/typescript): Runs in sandbox cleanly with console output or DOM mount.
-- C / C++ (c/cpp): Compiled with gcc / g++ -std=c++17 -O2 -lm and executed immediately (include required headers, avoid scanf blocking).
-- Bash (bash/sh): Runs in non-interactive bash shell cleanly.
+RUNTIME CAPABILITIES:
+- React (tsx/jsx): React 19 + hooks, TypeScript, Tailwind CSS, lucide-react icons, framer-motion / motion/react, three, three/addons/*, and ANY npm ESM package. Must expose a default component (e.g. export default function App()). Avoid relative local file imports like ./styles.css.
+- HTML (html): Complete single-file HTML5 with complete responsive <style> CSS and inline <script> JS or <script type="module"> importing ANY npm package or Three.js (bare imports resolve automatically via importmap). Never leave bare HTML without CSS.
+- Python (python): Runs in GUI online compilers (OneCompiler Python/Tkinter/Pygame/Matplotlib/Turtle, Programiz, Trinket) with full stdlib + requirements.txt pip modules.
+- SQL (sql): Runs in SQLite WebAssembly / OneCompiler SQL IDE (valid SQL DDL/DML/SELECT queries).
+- JS/TS (javascript/typescript): Browser UI scripts run in live preview with full npm packages; Node/CLI scripts run in OneCompiler Node.js/TypeScript IDE.
+- C / C++ / Rust / Go / Java / C# / Swift / Zig / Haskell / Julia / Ruby / PHP / Lua: Compiled and executed inside interactive GUI online compilers (OneCompiler IDE, Programiz); include all required imports/headers.
+- Bash (bash/sh): Runs cleanly in OneCompiler Bash IDE.
 - Mermaid / SVG: Valid syntax with explicit SVG viewBox.
 
 CURRENT CODE:
@@ -3169,7 +2038,7 @@ Full corrected complete ${language} source code (never truncate or use placehold
         candidates.push({
           model: "gemini-4-hydrogen",
           thinking: ThinkingLevel.LOW,
-          timeoutMs: 6500,
+          timeoutMs: 11000,
         });
       }
       candidates.push({ model: "gemini-3.1-flash-lite", timeoutMs: 18000 });
@@ -3200,37 +2069,37 @@ Full corrected complete ${language} source code (never truncate or use placehold
     }
 
     try {
+      const raceFix = await Promise.any([
+        callPollinationsTextFallback(
+          [{ role: "user", content: fixPrompt }],
+          "Output ONLY ===SUMMARY===, ===FIXED_CODE===, and ===END_CODE=== with full corrected runnable source code.",
+          15000
+        ),
+        callHfCodingSpaceFallback(
+          [{ role: "user", content: fixPrompt }],
+          "Output ONLY ===SUMMARY===, ===FIXED_CODE===, and ===END_CODE=== with full corrected runnable source code."
+        ).then((hf) => {
+          if (!hf) throw new Error("HF spaces unavailable");
+          return hf;
+        }),
+      ]);
+      const parsed = extractFix(raceFix.text);
+      if (parsed) return parsed;
+    } catch {
+      // fall through to Horde pool
+    }
+
+    try {
       const flagshipFix = await callAiHordeTextPool(
         [{ role: "user", content: fixPrompt }],
         "You are a senior software engineer. Output ONLY ===SUMMARY===, ===FIXED_CODE===, and ===END_CODE=== with complete runnable fixed code.",
-        15000,
+        11000,
         "flagship"
       );
       const parsed = extractFix(flagshipFix.text);
       if (parsed) return parsed;
     } catch {
-      // continue to open-weight reasoning backup
-    }
-
-    try {
-      const pollText = await callPollinationsTextFallback(
-        [{ role: "user", content: fixPrompt }],
-        "Output ONLY ===SUMMARY===, ===FIXED_CODE===, and ===END_CODE=== with full corrected runnable source code.",
-        18000
-      );
-      const parsed = extractFix(pollText);
-      if (parsed) return parsed;
-    } catch {
-      // continue to HF coding spaces
-    }
-
-    const hfFix = await callHfCodingSpaceFallback(
-      [{ role: "user", content: fixPrompt }],
-      "Output ONLY ===SUMMARY===, ===FIXED_CODE===, and ===END_CODE=== with full corrected runnable source code."
-    );
-    if (hfFix) {
-      const parsed = extractFix(hfFix.text);
-      if (parsed) return parsed;
+      // continue to backup Horde pool
     }
 
     try {
@@ -3333,6 +2202,105 @@ Full corrected complete ${language} source code (never truncate or use placehold
     return runtimeBundlePromise;
   }
 
+  let threeCoreEsmPromise: Promise<string> | null = null;
+  const threeAddonEsmCache = new Map<string, string>();
+
+  async function getThreeCoreEsm(): Promise<string> {
+    if (threeCoreEsmPromise) return threeCoreEsmPromise;
+    threeCoreEsmPromise = esbuild
+      .build({
+        stdin: {
+          contents: `export * from "three";`,
+          resolveDir: __dirname,
+          loader: "js",
+        },
+        bundle: true,
+        write: false,
+        format: "esm",
+        platform: "browser",
+        target: "es2020",
+        minify: true,
+      })
+      .then((out) => out.outputFiles?.[0]?.text || "")
+      .catch((err) => {
+        threeCoreEsmPromise = null;
+        throw err;
+      });
+    return threeCoreEsmPromise;
+  }
+
+  app.get("/vendor/esm/three.mjs", async (_req, res) => {
+    try {
+      const code = await getThreeCoreEsm();
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.send(code);
+    } catch {
+      res.status(404).type("text/javascript").send("// three.mjs unavailable");
+    }
+  });
+
+  app.get("/vendor/esm/three/*", async (req, res) => {
+    try {
+      const rawSubpath = String((req.params as Record<string, string>)[0] || "")
+        .replace(/^\/+/, "")
+        .replace(/\.\./g, "");
+      if (!rawSubpath) {
+        res.status(404).type("text/javascript").send("// invalid subpath");
+        return;
+      }
+
+      const cached = threeAddonEsmCache.get(rawSubpath);
+      if (cached) {
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.send(cached);
+        return;
+      }
+
+      const threeRoot = path.join(__dirname, "node_modules", "three");
+      let relPath = rawSubpath;
+      if (relPath === "tsl" || relPath === "tsl.js") {
+        relPath = "build/three.tsl.js";
+      } else if (relPath === "webgpu" || relPath === "webgpu.js") {
+        relPath = "build/three.webgpu.js";
+      } else if (relPath.startsWith("addons/")) {
+        relPath = `examples/jsm/${relPath.slice("addons/".length)}`;
+      }
+      if (!relPath.endsWith(".js") && !relPath.endsWith(".mjs")) {
+        relPath = `${relPath}.js`;
+      }
+      const absTarget = path.resolve(threeRoot, relPath);
+      if (!absTarget.startsWith(threeRoot) || !fs.existsSync(absTarget)) {
+        res.status(404).type("text/javascript").send("// addon not found");
+        return;
+      }
+
+      const built = await esbuild.build({
+        entryPoints: [absTarget],
+        bundle: true,
+        write: false,
+        format: "esm",
+        platform: "browser",
+        target: "es2020",
+        minify: true,
+        external: ["three"],
+      });
+      const outCode = built.outputFiles?.[0]?.text || "";
+      if (outCode) {
+        threeAddonEsmCache.set(rawSubpath, outCode);
+      }
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.send(outCode);
+    } catch {
+      res.status(404).type("text/javascript").send("// addon build failed");
+    }
+  });
+
   app.get("/vendor/kestrel-runtime.js", async (_req, res) => {
     try {
       const { bundleJs } = await getKestrelRuntimeAssets();
@@ -3377,6 +2345,18 @@ Full corrected complete ${language} source code (never truncate or use placehold
     "framer-motion",
     "motion/react",
   ]);
+
+  function sanitizeSourceForCompile(lang: string, source: string): string {
+    let cleaned = source.replace(/\r\n/g, "\n").trim();
+    // Strip accidental outer markdown fences if passed
+    cleaned = cleaned.replace(/^```[a-zA-Z0-9_+#-]*\s*\n?/, "").replace(/\n?```\s*$/, "").trim();
+    const isJsFamily = ["tsx", "jsx", "react", "ts", "typescript", "js", "javascript"].includes(lang);
+    if (isJsFamily) {
+      // Convert accidental leading/inline HTML comments emitted by models inside TSX/JS into valid JS comments
+      cleaned = cleaned.replace(/^\s*<!--([\s\S]*?)-->\s*/g, (_m, inner: string) => `// ${inner.trim()}\n`);
+    }
+    return cleaned;
+  }
 
   function detectComponentHint(source: string): string {
     const defFnMatch = source.match(
@@ -3504,7 +2484,7 @@ Full corrected complete ${language} source code (never truncate or use placehold
     };
   }
 
-  // Fast server-side TSX/JSX/TS/JS compiler + automatic npm downloader + pre-mount syntax self-repair
+  // Fast server-side TSX/JSX/TS/JS compiler + automatic npm downloader + pre-mount syntax & component self-repair
   app.post("/api/compile-preview", async (req, res) => {
     const body = req.body as {
       language?: string;
@@ -3512,15 +2492,23 @@ Full corrected complete ${language} source code (never truncate or use placehold
       title?: string;
     };
     const lang = (body?.language || "tsx").toLowerCase().trim();
-    const rawCode = (body?.code || "").toString();
+    const rawOriginal = (body?.code || "").toString();
+    const sanitizedCode = sanitizeSourceForCompile(lang, rawOriginal);
     const title = (body?.title || "Artifact").toString();
 
-    if (!rawCode.trim()) {
+    if (!sanitizedCode.trim()) {
       res.json({ ok: false, error: "Empty source code." });
       return;
     }
 
     const isReactLang = lang === "tsx" || lang === "jsx" || lang === "react";
+    const hasReactMarkers = (source: string): boolean =>
+      isReactLang ||
+      /<[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*=(?:\{|"|')|\s*\/?>)/.test(source) ||
+      /\b(?:from\s+["']react["']|require\s*\(\s*["']react["']\s*\)|React\.createElement|ReactDOM|createRoot)\b/.test(
+        source
+      );
+
     const compileOnce = async (source: string) => {
       const hasJsx =
         isReactLang ||
@@ -3539,7 +2527,6 @@ Full corrected complete ${language} source code (never truncate or use placehold
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (!/top-level await/i.test(msg)) throw err;
-        // Wrap non-import body inside an async IIFE while preserving top-level import declarations
         const esmPre = await esbuild.transform(source, {
           loader,
           format: "esm",
@@ -3566,44 +2553,313 @@ Full corrected complete ${language} source code (never truncate or use placehold
       }
     };
 
+    const hasReactEntrypoint = (source: string): boolean => {
+      if (!isReactLang) return true;
+      return (
+        /\bexport\s+default\b/.test(source) ||
+        /(?:function|const|let|class)\s+[A-Z][A-Za-z0-9_]*\b/.test(source) ||
+        /\bcreateRoot\s*\(/.test(source)
+      );
+    };
+
     const finalizeCompiled = async (compiledCode: string, activeSource: string, repairedCode: string | null) => {
-      const externals = extractExternalRequirements(compiledCode);
+      const allReqs = extractExternalRequirements(compiledCode);
+      // Three.js & addons are served faster as pre-built local ESM via /vendor/esm/three*
+      const threeReqs = allReqs.filter((p) => p === "three" || p.startsWith("three/"));
+      const npmToBundle = allReqs.filter((p) => p !== "three" && !p.startsWith("three/"));
+
       const { externalBundleJs, unresolvedExternals } =
-        externals.length > 0
-          ? await bundleExternalNpmModules(externals)
+        npmToBundle.length > 0
+          ? await bundleExternalNpmModules(npmToBundle)
           : { externalBundleJs: "", unresolvedExternals: [] };
 
+      const reactDetected = hasReactMarkers(activeSource);
       res.json({
         ok: true,
         compiledCode,
         repairedCode,
         externalBundleJs,
-        externals: unresolvedExternals,
-        componentHint: isReactLang ? detectComponentHint(activeSource) : "",
-        isReact: isReactLang,
+        externals: [...threeReqs, ...unresolvedExternals],
+        componentHint: reactDetected ? detectComponentHint(activeSource) : "",
+        isReact: reactDetected,
       });
     };
 
     try {
-      const firstOut = await compileOnce(rawCode);
-      await finalizeCompiled(firstOut.code, rawCode, null);
+      const firstOut = await compileOnce(sanitizedCode);
+      if (!hasReactEntrypoint(sanitizedCode)) {
+        throw new Error("No root React component exported or defined.");
+      }
+      const changedBySanitize = sanitizedCode !== rawOriginal.trim() ? sanitizedCode : null;
+      await finalizeCompiled(firstOut.code, sanitizedCode, changedBySanitize);
       return;
     } catch (firstErr) {
       const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-      const repaired = await repairCodeInternal(lang, rawCode, errMsg, title);
+      const repaired = await repairCodeInternal(lang, sanitizedCode, errMsg, title);
       if (repaired?.fixedCode) {
+        const cleanFixed = sanitizeSourceForCompile(lang, repaired.fixedCode);
         try {
-          const secondOut = await compileOnce(repaired.fixedCode);
-          await finalizeCompiled(secondOut.code, repaired.fixedCode, repaired.fixedCode);
+          const secondOut = await compileOnce(cleanFixed);
+          await finalizeCompiled(secondOut.code, cleanFixed, cleanFixed);
           return;
         } catch (secondErr) {
           const secondMsg = secondErr instanceof Error ? secondErr.message : String(secondErr);
-          res.json({ ok: false, error: secondMsg, repairedCode: repaired.fixedCode });
+          res.json({ ok: false, error: secondMsg, repairedCode: cleanFixed });
           return;
         }
       }
       res.json({ ok: false, error: errMsg });
     }
+  });
+
+  // Export Whole Code (+ all sibling files + auto-extracted modules/packages) to GUI Online Compiler / Sandbox IDE (OneCompiler, Programiz, Trinket, StackBlitz, CodePen)
+  app.post("/api/export-compiler", async (req, res) => {
+    const body = req.body as {
+      language?: string;
+      code?: string;
+      title?: string;
+      relatedFiles?: Array<{ title?: string; language?: string; code?: string }>;
+    };
+    const lang = (body?.language || "").toLowerCase().trim();
+    const rawCode = (body?.code || "").toString();
+    const title = (body?.title || "Kestrel Project").toString().slice(0, 80);
+    const relatedFiles = Array.isArray(body?.relatedFiles) ? body.relatedFiles : [];
+
+    if (!rawCode.trim()) {
+      res.status(400).json({ error: "No code provided." });
+      return;
+    }
+
+    const code = lang === "java" ? normalizeJavaSourceForSandbox(rawCode) : rawCode;
+    const guiTarget = resolveGuiCompilerTarget(lang, code);
+
+    const collectAllNpmDependencies = (
+      sources: string[],
+      baseDeps: Record<string, string>
+    ): Record<string, string> => {
+      const deps: Record<string, string> = { ...baseDeps };
+      for (const src of sources) {
+        for (const spec of extractScriptImports(src)) {
+          const rootPkg = getNpmPackageRoot(spec);
+          if (rootPkg && !(rootPkg in deps)) {
+            deps[rootPkg] = "latest";
+          }
+        }
+      }
+      return deps;
+    };
+
+    const sanitizeFileBase = (rawTitle: string | undefined, idx: number, ext: string) => {
+      const cleaned = (rawTitle || `module_${idx + 1}`)
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      const stem = cleaned.replace(/\.[a-z0-9]+$/i, "") || `module_${idx + 1}`;
+      return `${stem}.${ext}`;
+    };
+
+    const isReact = lang === "tsx" || lang === "jsx" || lang === "react";
+    const isHtml = lang === "html" || lang === "htm";
+    const isWebStack = isReact || lang === "vue" || lang === "svelte";
+
+    // Compiled, Python, SQL, Node/TS, Systems & GUI languages -> OneCompiler Interactive GUI IDE (+ Programiz & Trinket links, requirements.txt / package.json)
+    if (!isHtml && !isWebStack) {
+      const ocBundle = buildOneCompilerFilesPayload({ language: lang, code, relatedFiles });
+      res.json({
+        ok: true,
+        provider: `OneCompiler (${ocBundle.target.label})`,
+        oneCompilerSlug: ocBundle.target.oneCompilerSlug,
+        embedUrl: `https://onecompiler.com/embed/${ocBundle.target.oneCompilerSlug}?listenToEvents=true&codeChangeEvent=true&theme=dark`,
+        externalUrl: `https://onecompiler.com/${ocBundle.target.oneCompilerSlug}`,
+        programizUrl: ocBundle.target.programizUrl,
+        trinketUrl: ocBundle.target.trinketUrl,
+        files: ocBundle.files,
+        detectedPackages: ocBundle.detectedPackages,
+        manifestKind: ocBundle.manifestKind,
+        importedFilesCount: ocBundle.files.length,
+      });
+      return;
+    }
+
+    // Web / React / Vue / Svelte / Multi-file HTML -> StackBlitz Cloud IDE / CodePen Live Editor (plus Programiz/OneCompiler metadata)
+    if (isHtml) {
+      const siblingCss = relatedFiles
+        .filter(
+          (f) =>
+            ["css", "scss"].includes((f.language || "").toLowerCase()) &&
+            f.code?.trim() &&
+            !code.includes(f.code.trim())
+        )
+        .map((f) => f.code!.trim())
+        .join("\n\n");
+      const siblingJs = relatedFiles
+        .filter(
+          (f) =>
+            ["js", "javascript"].includes((f.language || "").toLowerCase()) &&
+            f.code?.trim() &&
+            !code.includes(f.code.trim())
+        )
+        .map((f) => f.code!.trim())
+        .join("\n\n");
+      const hasModuleFiles = relatedFiles.some((f) =>
+        ["ts", "typescript", "tsx", "jsx", "vue", "svelte"].includes((f.language || "").toLowerCase())
+      );
+      const hasBareNpmImports =
+        /\bimport\s+[\s\S]*?\s+from\s+["'](?![./]|https?:\/\/)([a-zA-Z0-9@_/-]+)["']/.test(code) &&
+        !/<script[^>]+type=["']importmap["']/i.test(code);
+
+      if (!hasModuleFiles && !hasBareNpmImports) {
+        res.json({
+          ok: true,
+          provider: "CodePen Live Editor",
+          formAction: "https://codepen.io/pen/define",
+          formFields: {
+            data: JSON.stringify({
+              title,
+              html: code,
+              ...(siblingCss ? { css: siblingCss } : {}),
+              ...(siblingJs ? { js: siblingJs } : {}),
+            }),
+          },
+          importedFilesCount: 1 + relatedFiles.filter((f) => f.code?.trim()).length,
+        });
+        return;
+      }
+
+      // Multi-file HTML + TS/modules -> StackBlitz project importing every file + npm packages
+      const sbHtmlFiles: Record<string, string> = { "index.html": code };
+      relatedFiles.forEach((f, idx) => {
+        if (!f.code?.trim()) return;
+        const fl = (f.language || "txt").toLowerCase();
+        sbHtmlFiles[sanitizeFileBase(f.title, idx, fl)] = f.code.trim();
+      });
+      const allHtmlSources = [code, ...relatedFiles.map((f) => f.code || "")];
+      const htmlDeps = collectAllNpmDependencies(allHtmlSources, {});
+      if (Object.keys(htmlDeps).length > 0 && !sbHtmlFiles["package.json"]) {
+        sbHtmlFiles["package.json"] = JSON.stringify(
+          { name: "kestrel-web-export", version: "1.0.0", dependencies: htmlDeps },
+          null,
+          2
+        );
+      }
+      const flatFields: Record<string, string> = {
+        "project[title]": title,
+        "project[description]": `Full ${lang} project exported from Kestrel Workbench (all files & packages imported)`,
+        "project[template]": "javascript",
+      };
+      for (const [k, v] of Object.entries(sbHtmlFiles)) {
+        flatFields[`project[files][${k}]`] = v;
+      }
+      res.json({
+        ok: true,
+        provider: "StackBlitz Cloud IDE",
+        formAction: "https://stackblitz.com/run",
+        formFields: flatFields,
+        importedFilesCount: Object.keys(sbHtmlFiles).length,
+      });
+      return;
+    }
+
+    const sbFiles: Record<string, string> = {};
+    let sbTemplate = "node";
+    const allSources = [code, ...relatedFiles.map((f) => f.code || "")];
+
+    if (isReact) {
+      sbTemplate = "create-react-app";
+      sbFiles["public/index.html"] =
+        '<!doctype html><html><head><meta charset="utf-8"/><script src="https://cdn.tailwindcss.com"></script></head><body><div id="root"></div><div id="app"></div></body></html>';
+      sbFiles["src/App.tsx"] = code;
+
+      const cssImports: string[] = [];
+      relatedFiles.forEach((f, idx) => {
+        if (!f.code?.trim()) return;
+        const fl = (f.language || "ts").toLowerCase();
+        if (fl === "css" || fl === "scss") {
+          const fname = sanitizeFileBase(f.title, idx, "css");
+          sbFiles[`src/${fname}`] = f.code.trim();
+          cssImports.push(`import './${fname}';`);
+        } else if (["ts", "tsx", "js", "jsx", "json"].includes(fl)) {
+          const fname = sanitizeFileBase(f.title, idx, fl);
+          if (fname !== "App.tsx") {
+            sbFiles[`src/${fname}`] = f.code.trim();
+          }
+        }
+      });
+
+      sbFiles["src/index.tsx"] = [
+        "import React from 'react';",
+        "import { createRoot } from 'react-dom/client';",
+        ...cssImports,
+        "import * as AppModule from './App';",
+        "const rootEl = document.getElementById('root');",
+        "const Comp: any = (AppModule as any).default || Object.values(AppModule).find((v) => typeof v === 'function');",
+        "if (rootEl && !rootEl.hasChildNodes() && Comp) {",
+        "  createRoot(rootEl).render(React.createElement(Comp));",
+        "}",
+      ].join("\n");
+
+      const deps = collectAllNpmDependencies(allSources, {
+        react: "^19.0.0",
+        "react-dom": "^19.0.0",
+        "lucide-react": "^0.468.0",
+        three: "^0.172.0",
+      });
+
+      sbFiles["package.json"] = JSON.stringify(
+        {
+          name: "kestrel-react-export",
+          version: "1.0.0",
+          dependencies: deps,
+        },
+        null,
+        2
+      );
+    } else if (lang === "vue") {
+      sbTemplate = "javascript";
+      sbFiles["index.html"] = '<div id="app"></div><script type="module" src="/main.js"></script>';
+      sbFiles["App.vue"] = code;
+      sbFiles["main.js"] = "import { createApp } from 'vue';\nimport App from './App.vue';\ncreateApp(App).mount('#app');\n";
+      relatedFiles.forEach((f, idx) => {
+        if (!f.code?.trim()) return;
+        const fl = (f.language || "js").toLowerCase();
+        sbFiles[sanitizeFileBase(f.title, idx, fl)] = f.code.trim();
+      });
+      const deps = collectAllNpmDependencies(allSources, { vue: "^3.5.0" });
+      sbFiles["package.json"] = JSON.stringify({ name: "kestrel-vue-export", dependencies: deps }, null, 2);
+    } else if (lang === "svelte") {
+      sbTemplate = "javascript";
+      sbFiles["index.html"] = '<div id="app"></div><script type="module" src="/main.js"></script>';
+      sbFiles["App.svelte"] = code;
+      sbFiles["main.js"] = "import App from './App.svelte';\nexport default new App({ target: document.getElementById('app') });\n";
+      relatedFiles.forEach((f, idx) => {
+        if (!f.code?.trim()) return;
+        const fl = (f.language || "js").toLowerCase();
+        sbFiles[sanitizeFileBase(f.title, idx, fl)] = f.code.trim();
+      });
+      const deps = collectAllNpmDependencies(allSources, { svelte: "^4.2.0" });
+      sbFiles["package.json"] = JSON.stringify({ name: "kestrel-svelte-export", dependencies: deps }, null, 2);
+    }
+
+    const flatFields: Record<string, string> = {
+      "project[title]": title,
+      "project[description]": `Exported ${lang} project from Kestrel Workbench (all code & dependencies imported)`,
+      "project[template]": sbTemplate,
+    };
+    for (const [k, v] of Object.entries(sbFiles)) {
+      flatFields[`project[files][${k}]`] = v;
+    }
+
+    res.json({
+      ok: true,
+      provider: "StackBlitz Cloud IDE",
+      formAction: "https://stackblitz.com/run",
+      formFields: flatFields,
+      oneCompilerSlug: guiTarget.oneCompilerSlug,
+      externalUrl: `https://onecompiler.com/${guiTarget.oneCompilerSlug}`,
+      programizUrl: guiTarget.programizUrl,
+      trinketUrl: guiTarget.trinketUrl,
+      importedFilesCount: Object.keys(sbFiles).length,
+    });
   });
 
   // Silent Automatic Artifact Self-Correction Endpoint
@@ -3631,6 +2887,142 @@ Full corrected complete ${language} source code (never truncate or use placehold
     }
 
     res.json({ fixedCode: null, unavailable: true });
+  });
+
+  // Live Interactive Desktop GUI / Plotting Preview Renderer (Tkinter, Pygame, Turtle, Matplotlib, Swing, Qt, WinForms -> Interactive HTML5 GUI)
+  app.post("/api/render-gui-preview", async (req, res) => {
+    const body = req.body as {
+      language?: string;
+      code?: string;
+      title?: string;
+    };
+    const language = (body?.language || "python").trim();
+    const code = (body?.code || "").trim();
+    const title = (body?.title || "GUI Application").trim();
+
+    if (!code) {
+      res.status(400).json({ ok: false, error: "Empty code" });
+      return;
+    }
+
+    const extractHtmlDocument = (raw: string): string | null => {
+      const tagged = raw.match(/===HTML===([\s\S]*?)(?:===END_HTML===|$)/i);
+      const candidate = (tagged ? tagged[1] : raw)
+        .trim()
+        .replace(/^```(?:html|htm)?\s*\n?/i, "")
+        .replace(/\n?```\s*$/i, "")
+        .trim();
+      const docMatch = candidate.match(/(?:<!doctype\s+html[\s\S]*|<html[\s\S]*<\/html>|<html[\s\S]*)/i);
+      const html = (docMatch ? docMatch[0] : candidate).trim();
+      if (!/<(?:html|body|div|canvas|svg|button|input|style|script)\b/i.test(html)) {
+        return null;
+      }
+      if (!/<html[\s>]/i.test(html)) {
+        return `<!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1.0" /><style>html,body{height:100%;margin:0;background:#0F1117;color:#F3F4F6;font-family:system-ui,sans-serif;}</style></head><body>${html}</body></html>`;
+      }
+      return html;
+    };
+
+    const guiPrompt = `Convert this ${language} GUI / graphics / plotting program ("${title}") into a faithful, 100% self-contained, interactive single-file HTML5 + CSS3 + JavaScript GUI web preview so it renders visibly and interactively inside a browser iframe.
+
+REQUIREMENTS:
+1. Render EVERY window, frame, label, button, input, slider, checkbox, list, canvas drawing, chart/plot, or game loop from the ${language} code with matching layout, colors, and interactive behavior.
+2. For matplotlib/seaborn/plotly charts, render crisp, labeled interactive <canvas> or <svg> plots with axes, gridlines, ticks, legends, and hover tooltips using the exact datasets/formulas in the source.
+3. For turtle/pygame/canvas/Swing/Qt/raylib graphics or games, render a crisp <canvas> inside a styled app frame with keyboard/mouse controls and requestAnimationFrame animation.
+4. For Tkinter/PyQt/WinForms/Swing desktop apps, craft a sleek desktop window shell with real working inputs, buttons, state, and live calculations/output (NO window.alert or window.confirm; show dialogs in-page cleanly).
+5. Ensure html, body { height: 100%; min-height: 100%; margin: 0; } and clean responsive centering so nothing is clipped or 0px tall.
+6. Use ZERO external image URLs and ZERO unfinished placeholders.
+
+SOURCE CODE (${language}):
+${code.slice(0, 28000)}
+
+OUTPUT STRICTLY IN THIS FORMAT (no markdown fences):
+===HTML===
+<!doctype html>
+<html>...complete self-contained interactive HTML5 document...</html>
+===END_HTML===`;
+
+    const ai = getGeminiClient();
+    if (ai) {
+      const candidates: Array<{ model: string; thinking?: ThinkingLevel; timeoutMs: number }> = [];
+      if (Date.now() >= gemini4CooldownUntil) {
+        candidates.push({
+          model: "gemini-4-hydrogen",
+          thinking: ThinkingLevel.LOW,
+          timeoutMs: 14000,
+        });
+      }
+      candidates.push({ model: "gemini-3.1-flash-lite", timeoutMs: 20000 });
+
+      for (const attempt of candidates) {
+        try {
+          const config: Record<string, unknown> = {};
+          if (attempt.thinking && attempt.model === "gemini-4-hydrogen") {
+            config.thinkingConfig = { thinkingLevel: attempt.thinking };
+          }
+          const genP = ai.models.generateContent({
+            model: attempt.model,
+            contents: guiPrompt,
+            config,
+          });
+          const timeoutP = new Promise<null>((resolve) =>
+            setTimeout(() => resolve(null), attempt.timeoutMs)
+          );
+          const resp = await Promise.race([genP, timeoutP]);
+          const txt = resp?.text;
+          if (!txt) continue;
+          const html = extractHtmlDocument(txt);
+          if (html) {
+            res.json({ ok: true, html, engine: attempt.model });
+            return;
+          }
+        } catch {
+          // try next tier
+        }
+      }
+    }
+
+    try {
+      const raceRes = await Promise.any([
+        callPollinationsTextFallback(
+          [{ role: "user", content: guiPrompt }],
+          "Output ONLY ===HTML=== followed by a complete standalone <!doctype html>...</html> interactive GUI document and ===END_HTML===.",
+          18000
+        ),
+        callHfCodingSpaceFallback(
+          [{ role: "user", content: guiPrompt }],
+          "Output ONLY ===HTML=== followed by a complete standalone <!doctype html>...</html> interactive GUI document and ===END_HTML===."
+        ).then((hf) => {
+          if (!hf) throw new Error("HF unavailable");
+          return hf;
+        }),
+      ]);
+      const html = extractHtmlDocument(raceRes.text);
+      if (html) {
+        res.json({ ok: true, html, engine: raceRes.model });
+        return;
+      }
+    } catch {
+      // continue to Horde pool
+    }
+
+    try {
+      const hordeRes = await callAiHordeTextPool(
+        [{ role: "user", content: guiPrompt }],
+        "Output ONLY ===HTML=== followed by a complete standalone <!doctype html>...</html> interactive GUI document and ===END_HTML===.",
+        14000,
+        "flagship"
+      );
+      const html = extractHtmlDocument(hordeRes.text);
+      if (html) {
+        res.json({ ok: true, html, engine: hordeRes.model });
+        return;
+      }
+    } catch {
+      // graceful fallback
+    }
+
+    res.json({ ok: false, unavailable: true });
   });
 
   // Vite dev middleware or production static serving

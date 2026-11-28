@@ -84,11 +84,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [conversations, query]);
 
   const content = (
-    <div className="flex flex-col h-full w-[256px] bg-[#F3F3F1] dark:bg-[#0C0C0F] border-r border-zinc-200/80 dark:border-white/[0.07] select-none">
+    <div className="flex flex-col h-full w-[260px] bg-[#EFECE6] dark:bg-[#080A0E] border-r border-[#E4E1DA] dark:border-white/[0.07] select-none">
       {/* Top Row: Brand Mark + Collapse */}
-      <div className="h-13 px-4 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5 text-zinc-900 dark:text-zinc-100">
-          <div className="w-6 h-6 rounded-md bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex items-center justify-center shrink-0">
+      <div className="h-13 px-4 flex items-center justify-between gap-2 shrink-0 border-b border-[#E4E1DA]/75 dark:border-white/[0.05]">
+        <div className="flex items-center gap-2.5 text-[#14171A] dark:text-[#F1F3F5]">
+          <div className="w-6 h-6 rounded-md bg-[#14171A] dark:bg-[#10B981] text-white dark:text-[#042318] flex items-center justify-center shrink-0">
             <BrandMark className="w-3.5 h-3.5" />
           </div>
           <span className="font-display text-[15px] font-semibold tracking-tight whitespace-nowrap">
@@ -115,23 +115,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* New Session */}
-      <div className="px-3 pb-2.5">
+      <div className="px-3 pt-3 pb-2.5">
         <button
           type="button"
           onClick={() => {
             onNewSession();
             onCloseMobile();
           }}
-          className="w-full px-3 py-2 rounded-lg flex items-center gap-2 text-[13px] font-medium bg-white dark:bg-[#141418] hover:bg-zinc-50 dark:hover:bg-[#1A1A1F] border border-zinc-200/90 dark:border-white/[0.08] text-zinc-900 dark:text-zinc-100 transition-colors whitespace-nowrap cursor-pointer shadow-2xs dark:shadow-none"
+          className="w-full px-3 py-2 rounded-lg flex items-center gap-2 text-[13px] font-medium bg-white dark:bg-[#11141B] hover:bg-[#FAF9F6] dark:hover:bg-[#161A23] border border-[#E4E1DA] dark:border-white/[0.08] text-[#14171A] dark:text-[#F1F3F5] transition-colors whitespace-nowrap cursor-pointer shadow-2xs dark:shadow-none"
         >
-          <Plus className="w-4 h-4 text-[#0D9488] dark:text-[#2DD4BF]" />
+          <Plus className="w-4 h-4 text-[#059669] dark:text-[#34D399]" />
           <span>New session</span>
         </button>
       </div>
 
       {/* Mode Switcher */}
       <nav className="px-3 pb-3.5">
-        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-zinc-200/75 dark:bg-white/[0.04] border border-zinc-200/60 dark:border-white/[0.05]">
+        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#E4E0D7]/90 dark:bg-white/[0.04] border border-[#DBD6CC] dark:border-white/[0.05]">
           {MODE_ITEMS.map(({ id, label, Icon }) => {
             const active = mode === id;
             return (
@@ -144,11 +144,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }}
                 className={`px-2.5 py-1.5 rounded-md flex items-center justify-center gap-2 text-[12.5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   active
-                    ? 'bg-white dark:bg-[#1D1D22] text-zinc-900 dark:text-white shadow-2xs dark:shadow-none'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    ? 'bg-white dark:bg-[#191D26] text-[#14171A] dark:text-white shadow-2xs dark:shadow-none'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-[#14171A] dark:hover:text-zinc-200'
                 }`}
               >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#0D9488] dark:text-[#2DD4BF]' : 'opacity-75'}`} />
+                <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#059669] dark:text-[#34D399]' : 'opacity-75'}`} />
                 <span>{label}</span>
               </button>
             );
@@ -166,13 +166,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search sessions"
             aria-label="Search sessions"
-            className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-black/[0.04] dark:bg-white/[0.04] border border-transparent focus:border-[#0D9488]/50 dark:focus:border-[#2DD4BF]/50 focus:bg-white dark:focus:bg-[#141418] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none transition-colors"
+            className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-black/[0.04] dark:bg-white/[0.04] border border-transparent focus:border-[#059669]/50 dark:focus:border-[#34D399]/50 focus:bg-white dark:focus:bg-[#11141B] text-[#14171A] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none transition-colors"
           />
         </div>
       </div>
 
       {/* Recent Sessions */}
-      <div className="px-4 pt-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+      <div className="px-4 pt-2 pb-1.5 text-[11px] font-medium tracking-wide uppercase text-zinc-500 dark:text-zinc-500">
         Sessions
       </div>
       <div className="flex-1 overflow-y-auto px-2.5 pb-2 space-y-0.5">
@@ -186,18 +186,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <div
                 key={conv.id}
-                className={`group relative flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors ${
+                className={`group flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${
                   active
-                    ? 'bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-900 dark:text-white font-medium'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-200'
+                    ? 'bg-white dark:bg-[#141820] border-[#E4E1DA] dark:border-white/[0.08] text-[#14171A] dark:text-white font-medium shadow-2xs dark:shadow-none'
+                    : 'border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.04] hover:text-[#14171A] dark:hover:text-zinc-200'
                 }`}
               >
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[#0D9488] dark:bg-[#2DD4BF]"
-                  />
-                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -207,9 +201,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="flex-1 min-w-0 flex items-center gap-2 text-left text-[13px] cursor-pointer"
                 >
                   {conv.mode === 'code' ? (
-                    <Code2 className="w-3.5 h-3.5 shrink-0 opacity-65" />
+                    <Code2 className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#059669] dark:text-[#34D399]' : 'opacity-65'}`} />
                   ) : (
-                    <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-65" />
+                    <MessageSquare className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#059669] dark:text-[#34D399]' : 'opacity-65'}`} />
                   )}
                   <span className="truncate">{conv.title || 'New session'}</span>
                 </button>
@@ -220,7 +214,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onDelete(conv.id);
                   }}
                   aria-label={`Delete ${conv.title}`}
-                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-zinc-400 hover:text-red-500 transition-opacity shrink-0 cursor-pointer"
+                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-opacity shrink-0 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -231,11 +225,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Quiet Footer */}
-      <div className="p-2.5 border-t border-zinc-200/75 dark:border-white/[0.06] flex items-center justify-between gap-2">
+      <div className="p-2.5 border-t border-[#E4E1DA]/80 dark:border-white/[0.06] flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onToggleDarkMode}
-          className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-[#14171A] dark:hover:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           {darkMode ? (
             <>
@@ -254,7 +248,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onClearAll}
-            className="px-2.5 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-red-500 transition-colors cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Clear
           </button>

@@ -41,6 +41,28 @@ function deriveBlockTitle(lang: string, code: string, index: number): string {
   if (lang === 'latex' || lang === 'tex') return `LaTeX Document ${index + 1}`;
   if (lang === 'diff' || lang === 'patch') return `Patch Diff ${index + 1}`;
   if (lang === 'python' || lang === 'py') return `Python Script ${index + 1}`;
+  if (lang === 'rust' || lang === 'rs') return `Rust Program ${index + 1}`;
+  if (lang === 'go' || lang === 'golang') return `Go Program ${index + 1}`;
+  if (lang === 'java') return `Java Program ${index + 1}`;
+  if (lang === 'csharp' || lang === 'cs' || lang === 'c#') return `C# Program ${index + 1}`;
+  if (lang === 'fsharp' || lang === 'fs' || lang === 'f#') return `F# Program ${index + 1}`;
+  if (lang === 'kotlin' || lang === 'kt') return `Kotlin Program ${index + 1}`;
+  if (lang === 'dart') return `Dart Program ${index + 1}`;
+  if (lang === 'swift') return `Swift Program ${index + 1}`;
+  if (lang === 'haskell' || lang === 'hs') return `Haskell Program ${index + 1}`;
+  if (lang === 'zig') return `Zig Program ${index + 1}`;
+  if (lang === 'julia' || lang === 'jl') return `Julia Script ${index + 1}`;
+  if (lang === 'ruby' || lang === 'rb') return `Ruby Script ${index + 1}`;
+  if (lang === 'php') return `PHP Script ${index + 1}`;
+  if (lang === 'lua') return `Lua Script ${index + 1}`;
+  if (lang === 'prolog') return `Prolog Program ${index + 1}`;
+  if (lang === 'lisp' || lang === 'cl') return `Lisp Program ${index + 1}`;
+  if (lang === 'cobol') return `COBOL Program ${index + 1}`;
+  if (lang === 'octave') return `Octave Script ${index + 1}`;
+  if (lang === 'objc') return `Objective-C Program ${index + 1}`;
+  if (lang === 'vb') return `Visual Basic Program ${index + 1}`;
+  if (lang === 'cpp' || lang === 'c++' || lang === 'cc') return `C++ Program ${index + 1}`;
+  if (lang === 'c') return `C Program ${index + 1}`;
   return `${lang.toUpperCase()} Artifact ${index + 1}`;
 }
 
@@ -72,13 +94,13 @@ const MermaidDiagramBlock: React.FC<{
   }, [code, uid]);
 
   return (
-    <div className="my-4 rounded-xl border border-zinc-200 dark:border-white/[0.08] overflow-hidden bg-[#09090B] text-zinc-100">
-      <div className="flex items-center justify-between gap-3 px-3.5 py-2 bg-[#111114] border-b border-white/[0.07] text-xs text-zinc-300">
+    <div className="my-4 rounded-xl border border-[#E4E1DA] dark:border-white/[0.08] overflow-hidden bg-[#0B0D11] text-zinc-100">
+      <div className="flex items-center justify-between gap-3 px-3.5 py-2 bg-[#11141B] border-b border-white/[0.07] text-xs text-zinc-300">
         <span className="font-mono font-medium text-zinc-200">mermaid diagram</span>
         <button
           type="button"
           onClick={onOpenPreview}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[#0D9488] hover:bg-[#0F766E] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[#059669] hover:bg-[#047857] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Play className="w-3 h-3" />
           Preview
@@ -86,7 +108,7 @@ const MermaidDiagramBlock: React.FC<{
       </div>
       {svgHtml && !renderFailed ? (
         <div
-          className="p-4 overflow-x-auto flex justify-center bg-[#09090B]"
+          className="p-4 overflow-x-auto flex justify-center bg-[#0B0D11]"
           dangerouslySetInnerHTML={{ __html: svgHtml }}
         />
       ) : (
@@ -129,6 +151,64 @@ function getFileExtension(lang: string): string {
     cpp: 'cpp',
     'c++': 'cpp',
     cc: 'cpp',
+    rust: 'rs',
+    rs: 'rs',
+    go: 'go',
+    golang: 'go',
+    java: 'java',
+    csharp: 'cs',
+    cs: 'cs',
+    'c#': 'cs',
+    swift: 'swift',
+    haskell: 'hs',
+    hs: 'hs',
+    zig: 'zig',
+    julia: 'jl',
+    jl: 'jl',
+    ruby: 'rb',
+    rb: 'rb',
+    php: 'php',
+    lua: 'lua',
+    scala: 'scala',
+    r: 'r',
+    elixir: 'ex',
+    ex: 'ex',
+    ocaml: 'ml',
+    ml: 'ml',
+    nim: 'nim',
+    perl: 'pl',
+    pl: 'pl',
+    crystal: 'cr',
+    cr: 'cr',
+    erlang: 'erl',
+    erl: 'erl',
+    groovy: 'groovy',
+    pascal: 'pas',
+    pas: 'pas',
+    kotlin: 'kt',
+    kt: 'kt',
+    dart: 'dart',
+    fsharp: 'fs',
+    fs: 'fs',
+    'f#': 'fs',
+    fortran: 'f90',
+    f90: 'f90',
+    clojure: 'clj',
+    clj: 'clj',
+    prolog: 'pl',
+    lisp: 'lisp',
+    cl: 'lisp',
+    cobol: 'cob',
+    octave: 'm',
+    objc: 'm',
+    vb: 'vb',
+    asm: 'asm',
+    nasm: 'asm',
+    yaml: 'yaml',
+    yml: 'yml',
+    xml: 'xml',
+    csv: 'csv',
+    tsv: 'tsv',
   };
   return map[lang.toLowerCase()] || 'txt';
 }
@@ -180,14 +260,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             return <>{children}</>;
           },
           code({ className, children, ...props }) {
-            const match = /language-([a-zA-Z0-9_+-]+)/.exec(className || '');
+            const match = /language-([a-zA-Z0-9_+#-]+)/.exec(className || '');
             const rawCode = String(children).replace(/\r\n/g, '\n').replace(/\n$/, '');
             const isBlock = Boolean(match) || rawCode.includes('\n');
 
             if (!isBlock) {
               return (
                 <code
-                  className="px-1.5 py-0.5 text-[13px] font-mono rounded bg-zinc-100 dark:bg-white/[0.07] text-zinc-800 dark:text-zinc-200 border border-zinc-200/80 dark:border-white/[0.08]"
+                  className="px-1.5 py-0.5 text-[13px] font-mono rounded bg-[#EFECE6] dark:bg-white/[0.07] text-[#14171A] dark:text-zinc-200 border border-[#E4E1DA] dark:border-white/[0.08]"
                   {...props}
                 >
                   {children}
@@ -223,8 +303,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             }
 
             return (
-              <div className="my-4 rounded-xl border border-zinc-200/90 dark:border-white/[0.08] overflow-hidden bg-[#09090B] text-zinc-100">
-                <div className="flex items-center justify-between gap-3 px-3.5 py-2 bg-[#111114] border-b border-white/[0.07] text-xs text-zinc-300">
+              <div className="my-4 rounded-xl border border-[#E4E1DA] dark:border-white/[0.08] overflow-hidden bg-[#0B0D11] text-zinc-100">
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2 bg-[#11141B] border-b border-white/[0.07] text-xs text-zinc-300">
                   <div className="flex items-center gap-2 font-mono truncate">
                     <span className="font-medium text-zinc-200">{lang}</span>
                     <span aria-hidden="true" className="text-zinc-600">
@@ -239,7 +319,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenArtifact(artifactPayload)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[#0D9488] hover:bg-[#0F766E] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[#059669] hover:bg-[#047857] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         {previewable ? (
                           <>

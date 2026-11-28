@@ -3,17 +3,17 @@
 
 @layer base {
   :root {
-    --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+    --font-display: 'Bricolage Grotesque', system-ui, -apple-system, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
-    --surface-bg: #FAFAF9;
+    --surface-bg: #F7F6F2;
     --surface-elevated: #FFFFFF;
-    --hairline-border: rgba(24, 24, 27, 0.09);
+    --hairline-border: rgba(20, 23, 26, 0.09);
   }
 
   .dark {
-    --surface-bg: #09090B;
-    --surface-elevated: #111114;
+    --surface-bg: #0B0D11;
+    --surface-elevated: #11141B;
     --hairline-border: rgba(255, 255, 255, 0.08);
   }
 
@@ -116,12 +116,9 @@
 .ai-prose blockquote {
   margin: 1em 0;
   padding: 0.65rem 1rem;
-  border-left: 2.5px solid #0D9488;
-  border-top: 1px solid var(--hairline-border);
-  border-right: 1px solid var(--hairline-border);
-  border-bottom: 1px solid var(--hairline-border);
+  border: 1px solid rgba(5, 150, 105, 0.28);
   border-radius: 0.5rem;
-  background: rgba(13, 148, 136, 0.04);
+  background: rgba(5, 150, 105, 0.045);
 }
 
 .ai-prose table {
@@ -161,9 +158,9 @@
 }
 
 .ai-prose a {
-  color: #0F766E;
+  color: #059669;
   text-decoration: underline;
-  text-decoration-color: rgba(15, 118, 110, 0.35);
+  text-decoration-color: rgba(5, 150, 105, 0.35);
   text-underline-offset: 3px;
   transition: text-decoration-color 150ms ease;
 }
@@ -173,8 +170,8 @@
 }
 
 .dark .ai-prose a {
-  color: #2DD4BF;
-  text-decoration-color: rgba(45, 212, 191, 0.38);
+  color: #34D399;
+  text-decoration-color: rgba(52, 211, 153, 0.38);
 }
 
 .ai-prose hr {
